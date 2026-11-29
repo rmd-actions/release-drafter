@@ -1,10 +1,20 @@
-import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
+import { requestUrl } from '../../../src/tests/fetch.ts'
+import {
+  beforeEach,
+  describe,
+  expect,
+  expectTypeOf,
+  it,
+  vi,
+} from 'vite-plus/test'
 
 const { coreDraftRelease } = vi.hoisted(() => ({
-  coreDraftRelease: vi.fn(),
+  coreDraftRelease:
+    vi.fn<typeof import('@release-drafter/core').draftRelease>(),
 }))
 
-vi.mock('@release-drafter/core', () => ({
+vi.mock('@release-drafter/core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@release-drafter/core')>()),
   draftRelease: coreDraftRelease,
   noopLogger: {
     debug() {},
@@ -15,6 +25,7 @@ vi.mock('@release-drafter/core', () => ({
 }))
 
 import {
+  type BundledForgeAdapter,
   type CreateForgeAdapterOptions,
   createForgeAdapter,
   type DraftReleaseConfig,
@@ -37,7 +48,8 @@ const repository = {
 }
 
 const config = {
-  'change-template': '* $TITLE',
+  'include-commits': false,
+  'change-template': '* $CHANGE_TITLE',
   'change-author-template': '$AUTHOR_MENTION',
   'change-authors-separator': ', ',
   'no-changes-template': '* No changes',
@@ -46,7 +58,7 @@ const config = {
   'new-contributor-template': '* $AUTHOR_MENTION',
   'no-new-contributor-template': '* No new contributors',
   'no-contributors-template': 'No contributors',
-  'sort-by': 'merged_at',
+  'sort-by': 'date',
   'sort-direction': 'descending',
   'filter-by-commitish': false,
   'pull-request-limit': 5,
@@ -72,15 +84,25 @@ const payload: ReleasePayload = {
 
 const adapter: ForgeAdapter = {
   capabilities: { draftReleases: true },
-  listReleases: vi.fn().mockResolvedValue([]),
-  findChanges: vi.fn().mockResolvedValue({
-    commits: [],
-    pullRequests: [],
-    newContributorLogins: new Set<string>(),
-  }),
-  resolveCommitish: vi.fn().mockResolvedValue('main'),
-  createRelease: vi.fn().mockResolvedValue({ id: 1, tagName: 'v1.0.0' }),
-  updateRelease: vi.fn().mockResolvedValue({ id: 1, tagName: 'v1.0.0' }),
+  listReleases: vi
+    .fn<import('@release-drafter/core').ForgeAdapter['listReleases']>()
+    .mockResolvedValue([]),
+  findChanges: vi
+    .fn<import('@release-drafter/core').ForgeAdapter['findChanges']>()
+    .mockResolvedValue({
+      commits: [],
+      pullRequests: [],
+      newContributorLogins: new Set<string>(),
+    }),
+  resolveCommitish: vi
+    .fn<import('@release-drafter/core').ForgeAdapter['resolveCommitish']>()
+    .mockResolvedValue('main'),
+  createRelease: vi
+    .fn<import('@release-drafter/core').ForgeAdapter['createRelease']>()
+    .mockResolvedValue({ id: 1, tagName: 'v1.0.0' }),
+  updateRelease: vi
+    .fn<import('@release-drafter/core').ForgeAdapter['updateRelease']>()
+    .mockResolvedValue({ id: 1, tagName: 'v1.0.0' }),
 }
 
 const options: DraftReleaseOptions = {
@@ -91,6 +113,7 @@ const options: DraftReleaseOptions = {
 }
 
 const result: DraftReleaseResult = {
+  labels: ['api/user'],
   plan: { action: 'dry-run', releasePayload: payload },
   releasePayload: payload,
 }
@@ -126,10 +149,10 @@ describe('draftRelease', () => {
 
   it('passes an injected logger through unchanged', async () => {
     const logger: Logger = {
-      debug: vi.fn(),
-      info: vi.fn(),
-      warning: vi.fn(),
-      error: vi.fn(),
+      debug: vi.fn<(message: string) => void>(),
+      info: vi.fn<(message: string) => void>(),
+      warning: vi.fn<(error: string | Error) => void>(),
+      error: vi.fn<(error: string | Error) => void>(),
     }
 
     await draftRelease({ ...options, logger })
@@ -152,7 +175,9 @@ describe('createForgeAdapter', () => {
     expectTypeOf(createForgeAdapter)
       .parameter(0)
       .toEqualTypeOf<CreateForgeAdapterOptions>()
-    expectTypeOf(createForgeAdapter).returns.toEqualTypeOf<ForgeAdapter>()
+    expectTypeOf(
+      createForgeAdapter,
+    ).returns.toEqualTypeOf<BundledForgeAdapter>()
 
     const github = {
       forge: 'github',
@@ -209,34 +234,31 @@ describe('createForgeAdapter', () => {
       header: 'private-token',
       authorization: 'facade-token',
     },
-  ] as const)('wires the default $forge endpoint and authentication', async ({
-    forge,
-    draftReleases,
-    url,
-    header,
-    authorization,
-  }) => {
-    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
-      expect(String(input)).toBe(url)
-      expect(new Headers(init?.headers).get(header)).toBe(authorization)
-      return new Response('[]', {
-        status: 200,
-        headers: {
-          'content-type': 'application/json',
-          'x-total': '0',
-        },
+  ] as const)(
+    'wires the default $forge endpoint and authentication',
+    async ({ forge, draftReleases, url, header, authorization }) => {
+      const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        expect(requestUrl(input)).toBe(url)
+        expect(new Headers(init?.headers).get(header)).toBe(authorization)
+        return new Response('[]', {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'x-total': '0',
+          },
+        })
       })
-    })
-    const created = createForgeAdapter({
-      forge,
-      token: 'facade-token',
-      fetch,
-    })
+      const created = createForgeAdapter({
+        forge,
+        token: 'facade-token',
+        fetch,
+      })
 
-    expect(created.capabilities.draftReleases).toBe(draftReleases)
-    await expect(created.listReleases({ repository })).resolves.toEqual([])
-    expect(fetch).toHaveBeenCalledOnce()
-  })
+      expect(created.capabilities.draftReleases).toBe(draftReleases)
+      await expect(created.listReleases({ repository })).resolves.toEqual([])
+      expect(fetch).toHaveBeenCalledOnce()
+    },
+  )
 
   it.each([
     {
@@ -247,21 +269,21 @@ describe('createForgeAdapter', () => {
       forge: 'forgejo',
       expectedCommitish: 'refs/heads/main',
     },
-  ] as const)('selects $forge qualified-ref behavior', async ({
-    forge,
-    expectedCommitish,
-  }) => {
-    const created = createForgeAdapter({
-      forge,
-      token: 'facade-token',
-      fetch: vi.fn(),
-    })
+  ] as const)(
+    'selects $forge qualified-ref behavior',
+    async ({ forge, expectedCommitish }) => {
+      const created = createForgeAdapter({
+        forge,
+        token: 'facade-token',
+        fetch: vi.fn<typeof globalThis.fetch>(),
+      })
 
-    await expect(
-      created.resolveCommitish({
-        repository,
-        commitish: 'refs/heads/main',
-      }),
-    ).resolves.toBe(expectedCommitish)
-  })
+      await expect(
+        created.resolveCommitish({
+          repository,
+          commitish: 'refs/heads/main',
+        }),
+      ).resolves.toBe(expectedCommitish)
+    },
+  )
 })

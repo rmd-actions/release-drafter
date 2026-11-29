@@ -4,7 +4,7 @@
   <img src="docs/design/logo.svg" alt="Release Drafter Logo" width="450" />
 </h1>
 
-<p align="center">Draft the next release notes as pull requests merge into a branch.</p>
+<p align="center">Draft release notes from pull requests and individual commits.</p>
 
 ![CI](https://github.com/release-drafter/release-drafter/actions/workflows/ci.yml/badge.svg)
 
@@ -33,46 +33,28 @@ jobs:
   update_release_draft:
     runs-on: ubuntu-slim
     steps:
-      - uses: release-drafter/release-drafter@v7
+      - uses: release-drafter/release-drafter@v8
         with:
           # This default loads .github/release-drafter.yml.
           config-name: release-drafter.yml
 ```
 
-## Command-line interface
+## Use outside GitHub Actions
 
-Release Drafter provides a CLI for local use and automation. The CLI requires
-Node.js 24 or later.
+The `release-drafter` package provides a command-line interface and a programmatic
+API for other CI systems, scripts, and applications. It supports GitHub,
+GitHub Enterprise Server, Gitea, Forgejo, and GitLab, and requires Node.js 24.16
+or later.
 
-```sh
-npx release-drafter owner/repo --dry-run
-```
-
-For GitHub.com or GitHub Enterprise Cloud on `*.ghe.com`, authenticate with
-`GH_TOKEN` or `GITHUB_TOKEN`. For GitHub Enterprise Server, use
-`GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN`.
-Release Drafter does not invoke [`gh`](https://cli.github.com/). To use GitHub
-CLI credentials, pass them through `GH_TOKEN`:
-
-```sh
-GH_TOKEN="$(gh auth token)" npx release-drafter owner/repo --dry-run
-```
-
-The CLI can validate one pull request with the same category rules as the Check
-PR action:
-
-```sh
-npx release-drafter check-pr owner/repo 123
-```
-
-See the [`release-drafter` package README](./packages/release-drafter/README.md)
-for installation instructions, the complete option reference, configuration
-targets, JSON output, and exit codes.
+See the [package README](./packages/release-drafter/README.md) for installation,
+configuration, CLI usage, and programmatic API examples.
 
 ## Check pull requests
 
-The read-only Check PR action validates a pull request against the title or
-label conditions in Release Drafter categories. See
+The read-only Check PR action validates base-branch and proposed configuration,
+then checks the pull request against the title or label conditions in both sets
+of Release Drafter categories. Failures identify the configuration source and
+report syntax, schema, or matching errors in GitHub annotations and logs. See
 [`check-pr/README.md`](./check-pr/README.md) for the workflow, permissions,
 supported events, and matching behavior.
 
@@ -132,7 +114,7 @@ categories:
       label: 'major'
   - type: 'version-resolver'
     semver-increment: 'patch'
-change-template: '- $TITLE (#$NUMBER) $AUTHORS'
+change-template: '- $CHANGE_TITLE ($CHANGE_REFERENCE) $CHANGE_AUTHORS'
 # Add # and @ to prevent mentions. Add ` to prevent code blocks.
 change-title-escapes: '\<*_&'
 template: |
@@ -155,20 +137,25 @@ The `.github/release-drafter.yml` file supports these keys:
 | `tag-template`                   | Optional | The template for the tag of the draft release. For example: `"v$NEXT_PATCH_VERSION"`.                                                                                                                                                                                                                                                                                |
 | `tag-prefix`                     | Optional | A prefix for release tag filtering. Release Drafter removes the prefix before it parses a matching version. Default: `""`.                                                                                                                                                                                                                                           |
 | `version-template`               | Optional | The template for the next version number. Use it for projects that do not use Semantic Versioning. Default: `"$MAJOR.$MINOR.$PATCH$PRERELEASE"`.                                                                                                                                                                                                                     |
-| `change-template`                | Optional | The template to use for each merged pull request. Use [change template variables](#change-template-variables) to insert values. Default: `"* $TITLE (#$NUMBER) $AUTHORS"`.                                                                                                                                                                                           |
-| `change-author-template`         | Optional | The template to use for each author in `$AUTHORS`. Supports `$AUTHOR` for the raw login/name and `$AUTHOR_MENTION` for a GitHub-formatted mention. Default: `"$AUTHOR_MENTION"`.                                                                                                                                                                                     |
-| `change-authors-separator`       | Optional | The separator between authors in `$AUTHORS`. Default: `", "`. Use `"\n"` with a list-style `change-author-template` for multiline output.                                                                                                                                                                                                                            |
-| `change-authors-final-separator` | Optional | The separator before the final author in `$AUTHORS`. For example, `" and "` produces `@octocat, @cchanche and @jetersen`. Default: the value of `change-authors-separator`.                                                                                                                                                                                          |
-| `change-title-escapes`           | Optional | Characters to escape in `$TITLE` when inserting into `change-template` so that they are not interpreted as Markdown format characters. Default: `""`                                                                                                                                                                                                                 |
+| `include-commits`                | Optional | Includes commits that are not associated with any pull request. Default: `false`. See [Include individual commits](#include-individual-commits).                                                                                                                                                                                                                     |
+| `change-template`                | Optional | The generic fallback template for pull requests and commits. Use [change template variables](#change-template-variables). Default: `"* $CHANGE_TITLE ($CHANGE_REFERENCE) $CHANGE_AUTHORS"`.                                                                                                                                                                          |
+| `pr-template`                    | Optional | Overrides `change-template` for pull requests. Supports generic `$CHANGE_*` and pull-request-specific `$PR_*` variables.                                                                                                                                                                                                                                             |
+| `commit-template`                | Optional | Overrides `change-template` for commits. Supports generic `$CHANGE_*` and commit-specific `$COMMIT_*` variables.                                                                                                                                                                                                                                                     |
+| `change-author-template`         | Optional | The template to use for each author in `$CHANGE_AUTHORS`. Supports `$AUTHOR`, `$AUTHOR_MENTION`, and `$AUTHOR_URL`. Default: `"$AUTHOR_MENTION"`.                                                                                                                                                                                                                    |
+| `change-authors-separator`       | Optional | The separator between authors in `$CHANGE_AUTHORS`. Default: `", "`. Use `"\n"` with a list-style `change-author-template` for multiline output.                                                                                                                                                                                                                     |
+| `change-authors-final-separator` | Optional | The separator before the final author in `$CHANGE_AUTHORS`. For example, `" and "` produces `@octocat, @cchanche and @jetersen`. Default: the value of `change-authors-separator`.                                                                                                                                                                                   |
+| `change-title-escapes`           | Optional | Characters to escape in `$CHANGE_TITLE`, `$PR_TITLE`, and `$COMMIT_TITLE` so that they are not interpreted as Markdown formatting. Default: `""`.                                                                                                                                                                                                                    |
+| `change-authors-exclude-bots`    | Optional | Exclude bot co-authors from `$CHANGE_AUTHORS`. Pull request authors are always retained. Default: `false`.                                                                                                                                                                                                                                                           |
+| `change-body-escapes`            | Optional | Characters to escape in `$CHANGE_BODY` when inserting into `change-template`. Uses title escaping rules with multiline backtick matches. See [Body escaping](#body-escaping). Default: `""`.                                                                                                                                                                         |
 | `no-changes-template`            | Optional | The template to use when there are no changes. Default: `"* No changes"`.                                                                                                                                                                                                                                                                                            |
 | `categories`                     | Optional | Defines how Release Drafter filters and groups changes and selects version increments. Categories support `type`, `when`, `exclusive`, `collapse-after`, and `semver-increment`. See [Categorize changes](#categorize-changes).                                                                                                                                      |
-| `exclude-contributors`           | Optional | Excludes specified usernames from `$CONTRIBUTORS`. See [Exclude contributors](#exclude-contributors).                                                                                                                                                                                                                                                                |
-| `new-contributor-template`       | Optional | The template to use for each new contributor in `$NEW_CONTRIBUTORS`. Use [new contributor template variables](#new-contributor-template-variables) to insert values. Default: `"* $AUTHOR_MENTION made their first contribution in #$NUMBER"`.                                                                                                                       |
+| `exclude-contributors`           | Optional | Excludes specified usernames or exact Git author names from `$CONTRIBUTORS`. See [Exclude contributors](#exclude-contributors).                                                                                                                                                                                                                                      |
+| `new-contributor-template`       | Optional | The template to use for each new contributor in `$NEW_CONTRIBUTORS`. Use [new contributor template variables](#new-contributor-template-variables) to insert values. Default: `"* $AUTHOR_MENTION made their first contribution in $CHANGE_REFERENCE"`.                                                                                                              |
 | `no-new-contributor-template`    | Optional | The template to use for `$NEW_CONTRIBUTORS` when there are no new contributors to list. Default: `"* No new contributors"`.                                                                                                                                                                                                                                          |
 | `no-contributors-template`       | Optional | The template to use when `$CONTRIBUTORS` has no entries. Default: `"No contributors"`.                                                                                                                                                                                                                                                                               |
 | `group-changes`                  | Optional | Groups pull requests whose titles share the same `group` into a single changelog entry. See [Group changes](#group-changes).                                                                                                                                                                                                                                         |
-| `replacers`                      | Optional | Searches and replaces content in the generated changelog body. See [Replacers](#replacers).                                                                                                                                                                                                                                                                          |
-| `sort-by`                        | Optional | Sorts the changelog by `merged_at` or `title`. Default: `merged_at`.                                                                                                                                                                                                                                                                                                 |
+| `replacers`                      | Optional | Searches and replaces content in the generated release body or individual change titles and bodies. See [Replacers](#replacers).                                                                                                                                                                                                                                     |
+| `sort-by`                        | Optional | Sorts changes by `date` or `title`. `date` uses the pull request merge date or commit committed date. Default: `date`.                                                                                                                                                                                                                                               |
 | `sort-direction`                 | Optional | Sorts the changelog in `ascending` or `descending` order. Default: `descending`.                                                                                                                                                                                                                                                                                     |
 | `prerelease`                     | Optional | Creates a prerelease and includes changes since the previous prerelease when one exists. Default: `false`.                                                                                                                                                                                                                                                           |
 | `prerelease-identifier`          | Optional | The prerelease identifier, such as `alpha`, `beta`, or `rc`. This option increments the prerelease version. A configuration-file identifier enables `prerelease` unless the workflow has a `prerelease: false` action input. Default: `''`.                                                                                                                          |
@@ -184,14 +171,33 @@ The `.github/release-drafter.yml` file supports these keys:
 
 Use these variables in `template`, `header`, and `footer`:
 
-| Variable            | Description                                                                                                 |
-| ------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `$CHANGES`          | The Markdown list of merged pull requests.                                                                  |
-| `$CONTRIBUTORS`     | A comma-separated list of pull request authors, commit authors, and commit committers for the release.      |
-| `$NEW_CONTRIBUTORS` | A Markdown list of pull request authors making their first contribution and the corresponding pull request. |
-| `$PREVIOUS_TAG`     | The previous release tag.                                                                                   |
-| `$REPOSITORY`       | The current repository.                                                                                     |
-| `$OWNER`            | The current repository owner.                                                                               |
+| Variable            | Description                                                                                                      |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `$CHANGES`          | The Markdown list of included pull requests and individual commits.                                              |
+| `$CONTRIBUTORS`     | A comma-separated list of included pull request authors and commit authors/coauthors.                            |
+| `$NEW_CONTRIBUTORS` | A Markdown list of primary authors making their first pull request or direct-commit contribution to the project. |
+| `$PREVIOUS_TAG`     | The previous release tag.                                                                                        |
+| `$REPOSITORY`       | The current repository.                                                                                          |
+| `$OWNER`            | The current repository owner.                                                                                    |
+| `$RESOLVED_TAG`     | The final release tag after expanding `tag-template` or the action's `tag` input override.                       |
+
+Use `$RESOLVED_TAG` to build compare links that include the complete tag,
+including any prefix in `tag-template`:
+
+```yaml
+tag-template: 'foobar_v$RESOLVED_VERSION'
+tag-prefix: foobar_v
+template: |
+  $CHANGES
+
+  [Full Changelog](https://github.com/$OWNER/$REPOSITORY/compare/$PREVIOUS_TAG...$RESOLVED_TAG)
+```
+
+For example, the tag `foobar_v1.9.2` gives `$RESOLVED_TAG` the value
+`foobar_v1.9.2`, while `$RESOLVED_VERSION` remains `1.9.2` with the default
+`version-template`. The `tag-prefix` setting filters and parses previous tags;
+it does not add a prefix to the new tag. If neither `tag-template` nor a `tag`
+input is provided, `$RESOLVED_TAG` is empty.
 
 ## Category template variables
 
@@ -268,10 +274,10 @@ Any category with `semver-increment` contributes to `$RESOLVED_VERSION`. Use
 do not also render a changelog section.
 
 Before version resolution runs, any `pre-include` and `pre-exclude` categories
-filter the candidate pull requests. After that:
+filter the candidate changes. After that:
 
-- `type: changelog` categories contribute only for pull requests assigned to
-  that changelog category.
+- `type: changelog` categories contribute only for changes assigned to that
+  changelog category.
 - `type: version-resolver` categories contribute from their own matches without
   rendering a changelog section.
 - The highest matching increment wins across both category types.
@@ -305,33 +311,54 @@ This example:
 
 ## New contributor template variables
 
-Use these variables in `new-contributor-template`:
+Use these variables in `new-contributor-template`. The `$CHANGE_*` values refer
+to the contributor's first included pull request or direct commit:
 
-| Variable          | Description                                                                                          |
-| ----------------- | ---------------------------------------------------------------------------------------------------- |
-| `$AUTHOR`         | The new contributor's username. Example: `gracehopper`.                                              |
-| `$AUTHOR_MENTION` | The new contributor's GitHub mention. Example: `@gracehopper`.                                       |
-| `$AUTHOR_URL`     | The URL of the new contributor's GitHub profile. Example: `https://github.com/gracehopper`.          |
-| `$NUMBER`         | The number of the contributor's first pull request. Example: `42`.                                   |
-| `$URL`            | The URL of the contributor's first pull request. Example: `https://github.com/octocat/repo/pull/42`. |
+| Variable            | Description                                                                                     |
+| ------------------- | ----------------------------------------------------------------------------------------------- |
+| `$AUTHOR`           | The new contributor's username or Git author name.                                              |
+| `$AUTHOR_MENTION`   | The new contributor's mention when a forge account is known, otherwise the Git author name.     |
+| `$AUTHOR_URL`       | The contributor profile URL when the forge associates the Git author with an account.           |
+| `$CHANGE_TYPE`      | `pull-request` or `commit`.                                                                     |
+| `$CHANGE_TITLE`     | The pull request title or commit headline.                                                      |
+| `$CHANGE_URL`       | The pull request or commit URL.                                                                 |
+| `$CHANGE_REFERENCE` | `#42` for a pull request or a linked short SHA such as ``[`abc1234`](https://example/commit)``. |
+| `$CHANGE_DATE`      | The pull request merge date or commit committed date.                                           |
 
 ## Change template variables
 
-Use these variables in `change-template`:
+Use generic `$CHANGE_*` variables in `change-template`, `pr-template`, and
+`commit-template`:
 
-| Variable         | Description                                                                                                                                                                                                                                                                                |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `$NUMBER`        | The pull request number. Example: `42`. For a [grouped entry](#group-changes), the number of the newest pull request.                                                                                                                                                                      |
-| `$NUMBERS`       | Every pull request number of the entry, prefixed with `#` and separated with `, `, oldest first. Example: `#42`, or `#308, #310, #316` for a [grouped entry](#group-changes).                                                                                                              |
-| `$CATEGORY`      | The title of the category that matched the pull request, preserving its configured case. Empty for uncategorized pull requests.                                                                                                                                                            |
-| `$TITLE`         | The pull request title. Example: `Add alien technology`. Release Drafter prefixes characters in `change-title-escapes`, except `@` and `#`, with a backslash. Markdown then displays these characters as text. For `@` and `#`, Release Drafter adds an HTML comment to prevent a mention. |
-| `$AUTHOR`        | The pull request author's username. Example: `gracehopper`.                                                                                                                                                                                                                                |
-| `$AUTHOR_URL`    | The pull request author's GitHub profile URL. Example: `https://github.com/gracehopper`.                                                                                                                                                                                                   |
-| `$AUTHORS`       | The pull request author and associated commit authors, rendered with `change-author-template` and joined with `change-authors-separator`. The pull request author is first.                                                                                                                |
-| `$BODY`          | The pull request body. Example: `Fixed spelling mistake`.                                                                                                                                                                                                                                  |
-| `$URL`           | The pull request URL. Example: `https://github.com/octocat/repo/pull/42`.                                                                                                                                                                                                                  |
-| `$BASE_REF_NAME` | The name of the pull request base ref. Example: `main`.                                                                                                                                                                                                                                    |
-| `$HEAD_REF_NAME` | The name of the pull request head ref. Example: `my-bug-fix`.                                                                                                                                                                                                                              |
+| Variable             | Description                                                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| `$CHANGE_TYPE`       | `pull-request` or `commit`.                                                                         |
+| `$CHANGE_CATEGORY`   | The matched category title, or an empty string for uncategorized changes.                           |
+| `$CHANGE_TITLE`      | The pull request title or commit headline.                                                          |
+| `$CHANGE_BODY`       | The pull request body or commit message body.                                                       |
+| `$CHANGE_URL`        | The pull request or commit URL.                                                                     |
+| `$CHANGE_REFERENCE`  | `#42` for a pull request or a linked short commit SHA.                                              |
+| `$CHANGE_AUTHOR`     | The primary author's username or Git author name.                                                   |
+| `$CHANGE_AUTHOR_URL` | The primary author's profile URL when the forge supplies one.                                       |
+| `$CHANGE_AUTHORS`    | All change authors, rendered with `change-author-template` and joined by the configured separators. |
+| `$CHANGE_DATE`       | The pull request merge date or commit committed date.                                               |
+
+`pr-template` also supports `$PR_NUMBER`, `$PR_NUMBERS`, `$PR_TITLE`, `$PR_BODY`, `$PR_URL`,
+`$PR_AUTHOR`, `$PR_AUTHOR_URL`, `$PR_BASE_REF_NAME`, `$PR_HEAD_REF_NAME`, and
+`$PR_MERGED_DATE`. `$PR_NUMBERS` lists every PR in a grouped entry, prefixed
+with `#` and separated by `, `, oldest first. Single-valued PR fields use the
+newest member; `$CHANGE_AUTHORS` includes authors of every member.
+
+`commit-template` also supports `$COMMIT_SHA`, `$COMMIT_SHA_SHORT`,
+`$COMMIT_TITLE`, `$COMMIT_BODY`, `$COMMIT_MESSAGE`, `$COMMIT_URL`,
+`$COMMIT_AUTHOR`, `$COMMIT_AUTHOR_URL`, `$COMMIT_AUTHORED_DATE`, and
+`$COMMIT_COMMITTED_DATE`.
+
+Version 8 removes the old unprefixed change variables, including `$TITLE`,
+`$NUMBER`, `$NUMBERS`, `$BODY`, `$URL`, and `$AUTHORS`. These names remain valid in their
+separate category, author, and version template contexts where documented.
+`new-contributor-template` also replaces `$NUMBER` and `$URL` with
+`$CHANGE_REFERENCE` and `$CHANGE_URL`.
 
 For a multiline author list, render each author with `$AUTHOR` and join them
 with a newline:
@@ -344,12 +371,12 @@ categories:
   - title: todo
 category-template: ''
 change-template: |-
-  - type: $CATEGORY
+  - type: $CHANGE_CATEGORY
     message: |-
-      $TITLE
-    pull: $NUMBER
+      $CHANGE_TITLE
+    reference: $CHANGE_REFERENCE
     authors:
-      $AUTHORS
+      $CHANGE_AUTHORS
 change-author-template: '- $AUTHOR'
 change-authors-separator: "\n    "
 ```
@@ -357,8 +384,61 @@ change-authors-separator: "\n    "
 Use `$AUTHOR_MENTION` instead of `$AUTHOR` in `change-author-template` to create
 GitHub mentions. Release Drafter renders GitHub App bots as linked
 mentions, for example `[@dependabot[bot]](https://github.com/apps/dependabot)`.
-`$CATEGORY` preserves `categories[].title`; configure the title with the casing
-required by the output.
+`$CHANGE_CATEGORY` preserves `categories[].title`; configure the title with the
+casing required by the output.
+
+## Include individual commits
+
+Set `include-commits: true` to render commits that are not associated with a
+pull request. Release Drafter suppresses a commit when the forge reports any
+pull request association, even if that pull request is later excluded from the
+changelog. If the forge cannot determine the association safely, the commit is
+omitted with a warning rather than risk rendering both the pull request and its
+commit.
+
+Individual commits use the same categories and version resolution as pull
+requests. `when.conventional` parses the commit message. Label and path
+predicates apply only to pull requests, so a condition combining conventional
+syntax with a label or path does not match commits.
+
+With `sort-by: date`, Release Drafter orders pull requests by merge date and
+commits by **committed date**. It intentionally does not use authored date:
+rebases and cherry-picks can preserve an old authored date even though the
+commit entered the release branch later. `$COMMIT_AUTHORED_DATE` remains
+available when that original metadata is useful in output.
+
+Set `change-authors-exclude-bots: true` to exclude bot co-authors from `$CHANGE_AUTHORS`.
+Commit authors identified as bots by the forge or whose logins end in `[bot]`
+are excluded. Unlinked commit authors are retained unless identified as bots.
+Pull request authors are always retained. This option does not change
+`$CHANGE_AUTHOR`, `$CONTRIBUTORS`, or `$NEW_CONTRIBUTORS`.
+
+### Body escaping
+
+Use `change-body-escapes` to escape selected characters in `$CHANGE_BODY` independently
+of `change-title-escapes`. For example, escape `<` to display HTML comments and
+tags as text:
+
+```yaml
+change-template: |-
+  * $CHANGE_TITLE ($CHANGE_REFERENCE)
+
+  $CHANGE_BODY
+change-body-escapes: '<'
+```
+
+Release Drafter prefixes selected characters with a backslash, preserving
+existing backslash escapes. As with title escaping, `@` and `#` receive an HTML
+comment to prevent mentions. As with title escaping, backtick-delimited text
+is skipped unless backticks are selected for escaping. In bodies, these matches
+can span multiple lines, preserving examples in backtick code fences. This
+setting escapes characters without parsing Markdown.
+
+This setting makes HTML comments visible; it does not remove their contents or
+filter instructions in pull request text. Use [replacers](#replacers) with
+`target: change-body` to remove unwanted sections before escaping. Escaping
+applies to `$CHANGE_BODY`, `$PR_BODY`, and `$COMMIT_BODY` before template insertion. Global
+replacers run on the generated release body afterward.
 
 ## Categorize changes
 
@@ -373,10 +453,10 @@ The `categories` option defines the change classification sequence:
 `pre-include` always runs before `pre-exclude`, and both category types affect
 both changelog generation and version resolution.
 
-Release Drafter evaluates categories in configuration order. By default, a pull
-request can match multiple categories of the same type. Setting
+Release Drafter evaluates categories in configuration order. By default, a
+change can match multiple categories of the same type. Setting
 `exclusive: true` on a `changelog` or `version-resolver` category stops later
-categories of that same type from also matching the same pull request.
+categories of that same type from also matching the same change.
 
 Each category supports these keys:
 
@@ -385,7 +465,7 @@ Each category supports these keys:
 | `type`             | All categories                  | Category behavior. Defaults to `changelog`.                                                                                                               |
 | `title`            | `changelog`                     | Required for changelog categories because `category-template` renders it. Ignored for `pre-include`, `pre-exclude`, and `version-resolver`.               |
 | `when`             | All categories                  | Match conditions. Omit it or use an empty array to match all changes.                                                                                     |
-| `exclusive`        | `changelog`, `version-resolver` | Prevents later categories of the same type from also matching the same pull request. Defaults to `false`.                                                 |
+| `exclusive`        | `changelog`, `version-resolver` | Prevents later categories of the same type from also matching the same change. Defaults to `false`.                                                       |
 | `collapse-after`   | `changelog`                     | Collapses long changelog sections into `<details>`. `0` always collapses, `-1` disables collapsing. Defaults to `-1`.                                     |
 | `semver-increment` | `changelog`, `version-resolver` | Version increment contributed by matching changes. Can be `major`, `minor`, or `patch`. Defaults to `patch`. Ignored for `pre-include` and `pre-exclude`. |
 
@@ -442,8 +522,9 @@ The `labels-mode` and `paths-mode` options control the comparison of configured
 labels and path patterns. `any` is the default. Path matching uses the
 pull request's changed files.
 
-The `conventional` option parses the pull request title as a conventional commit
-header. Set it to `true` to match any conventional title, or configure
+The `conventional` option parses the pull request title or commit message as a
+conventional commit header. Set it to `true` to match any conventional change,
+or configure
 `type`/`types`, `scope`/`scopes`, and `breaking`:
 
 ```yml
@@ -500,7 +581,7 @@ Release Drafter groups changes that have matching labels or paths:
 Use the [Autolabeler action](#autolabeler) to add these labels.
 
 Set `collapse-after` to collapse a category that has more than the specified
-number of pull requests. A value of `0` always collapses the category. A value
+number of rendered entries. A value of `0` always collapses the category. A value
 of `-1` disables collapsing.
 
 ```yml
@@ -546,8 +627,8 @@ draft.
 ## Exclude contributors
 
 By default, `$CONTRIBUTORS` contains the names or usernames of all release
-contributors. Use `exclude-contributors` to remove specified usernames from the
-list.
+contributors. Use `exclude-contributors` to remove specified usernames or exact
+Git author names from the list.
 
 ```yml
 exclude-contributors:
@@ -562,7 +643,7 @@ between releases then appears once, with the full version range and every pull
 request number:
 
 ```yml
-change-template: '* $TITLE ($NUMBERS) $AUTHORS'
+pr-template: '* $CHANGE_TITLE ($PR_NUMBERS) $CHANGE_AUTHORS'
 
 group-changes:
   - pattern: '/^Bump (?<group>.+?) from (?<from>\S+) to (?<to>\S+)$/'
@@ -598,7 +679,7 @@ group-changes:
 An entry is one combination of the `group` value and every `group_<name>` value,
 so `lib` in `/module-a` and `lib` in `/module-b` stay two entries.
 
-`title-template` builds `$TITLE` of a grouped entry:
+`title-template` builds `$CHANGE_TITLE` of a grouped entry:
 
 | Variable        | Description                                                                      |
 | --------------- | -------------------------------------------------------------------------------- |
@@ -610,23 +691,47 @@ so `lib` in `/module-a` and `lib` in `/module-b` stay two entries.
 Release Drafter applies the first rule that matches, groups changes within each
 category separately, and orders the pull requests of an entry by merge date. An
 entry keeps the position of its newest pull request, which is also the source of
-`$NUMBER`, `$AUTHOR`, `$BODY`, and `$URL`. `$AUTHORS` lists the authors of every
+`$PR_NUMBER`, `$CHANGE_AUTHOR`, `$CHANGE_BODY`, and `$CHANGE_URL`. `$CHANGE_AUTHORS` lists the authors of every
 pull request of the entry. A capture group that did not participate in the match
 holds an empty value, and a group that matches a single pull request keeps its
 original title.
 
 `collapse-after` counts entries, so grouped changes count as one. Release
 Drafter matches `pattern` against the original pull request titles, before the
-changelog body exists. `replacers` run last, on the finished body, so their
+changelog body exists. Global replacers run after assembling the body, so their
 `search` sees the title that `title-template` built, not the original ones.
+Replacers with `target: change-title` also see the grouped title, before escaping.
 
 ## Replacers
 
-Use `replacers` to search and replace content in the generated changelog body.
-Release Drafter applies the regular expressions in configuration order.
+Use `replacers` to search and replace content. Each replacer accepts a `target`:
+
+- `global` (default): the assembled release body, including templates and
+  inserted change content. Existing replacers without a target keep this behavior.
+- `change-body`: each pull request or commit's `$CHANGE_BODY`, before `change-body-escapes` and
+  insertion into `change-template`. Titles and release-template content are
+  unaffected. For grouped entries, this uses the newest pull request's body.
+- `change-title`: the `$CHANGE_TITLE` inserted into `change-template`, before
+  `change-title-escapes`. For grouped entries, this uses the synthesized title.
+  Category matching, grouping rules, sorting, and version resolution use the
+  original pull request or commit data.
+
+Release Drafter applies title and body rules first, then global rules after
+assembling the release body. Rules run in configuration order within each target.
+
+Version and tag placeholders, such as `$RESOLVED_VERSION` and `$RESOLVED_TAG`,
+expand in a final pass after global replacements. This includes placeholders
+introduced by replacers. Scoped rules see the literal placeholders, and their
+expanded values do not pass through change escaping or replacers again.
 
 ```yml
 replacers:
+  - target: change-title
+    search: '/^(?:feat|fix|chore)(?:\([^)]*\))?!?: (.*)$/'
+    replace: '\u$1' # Remove a conventional-commit prefix and capitalize the title
+  - target: change-body
+    search: '/<!--.*?-->/gs'
+    replace: '' # Remove hidden PR-template sections, including multiline comments
   - search: '/CVE-(\d{4})-(\d+)/g'
     replace: 'https://cve.mitre.org/cgi-bin/cvename.cgi?name=CVE-$1-$2'
   - search: 'myname'
@@ -637,10 +742,46 @@ replacers:
 
 Release Drafter parses `search` as a regular expression. `replace` supports the
 [Visual Studio Code replacement syntax](https://code.visualstudio.com/docs/editing/codebasics#_case-changing-in-regex-replace).
+Regex body replacers match raw text, including code examples; they do not parse Markdown.
+
+Each rule also accepts `not-found`: `full` (the default) retains the current
+target text when `search` has no match, while `empty` clears it. Later rules for
+the same target still run. A match with an empty capture is still a match.
+
+To select a section without writing a regex, use `section` in a `change-body`
+rule instead of `search` and `replace`:
+
+```yml
+replacers:
+  - target: change-body
+    section: '## Release information'
+    not-found: empty
+```
+
+The rule selects the content under the first matching heading, excluding the
+heading itself. It retains nested headings and stops at the next heading of
+an equal or higher level, or the end of the body. Selectors use `#`-style
+headings with one to six hashes and match the level and literal heading text
+case-sensitively. Optional closing hashes and surrounding spaces in heading
+text are ignored. Headings inside fenced code blocks and standalone HTML
+comment blocks are ignored.
+
+Section selection scans lines rather than parsing all Markdown. Underlined
+headings do not select or end a section. Inline heading formatting is matched
+literally, and list or block-quote nesting is not interpreted. Regex rules remain
+available for other extraction patterns.
+
+The selected content keeps its whitespace and line endings. `not-found: empty`
+clears the body when the heading is absent; `full` (the default) retains the
+current body. An empty selected section stays empty with either fallback.
+Bodies that are null or omitted are treated as empty when section rules are
+configured. Section and regex rules run in configuration order before body
+escaping and template insertion, so you can combine extraction and cleanup.
 
 ## Autolabeler
 
-Use the Autolabeler action to add labels to pull requests.
+Use the Autolabeler action to add labels to pull requests and optionally remove
+configured labels that no longer match.
 
 ```yaml
 name: Auto Label
@@ -648,10 +789,10 @@ name: Auto Label
 on:
   pull_request:
     # Autolabeler handles these event types.
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, edited]
   # Use pull_request_target to label pull requests from forks.
   # pull_request_target:
-  #   types: [opened, reopened, synchronize]
+  #   types: [opened, reopened, synchronize, edited]
 
 permissions:
   contents: read
@@ -663,34 +804,83 @@ jobs:
     runs-on: ubuntu-slim
     steps:
       # Runs Autolabeler.
-      - uses: release-drafter/release-drafter/autolabeler@v7
+      - uses: release-drafter/release-drafter/autolabeler@v8
 ```
 
 The available matchers are `files` for glob patterns and `branch`, `title`, and
 `body` for regular expressions. Autolabeler evaluates each matcher
-independently. It adds the label if at least one matcher succeeds.
+independently. A rule matches if at least one matcher succeeds. Use `labels`
+with a nonempty list of nonempty strings. The scalar `label` option remains
+supported for backward compatibility. Each rule must specify at least one of
+these options. If both are supplied, Autolabeler combines them, using `labels`
+first and then `label`. Autolabeler adds
+all labels from matching rules, removes duplicates, and preserves their
+configuration order.
+
+Rules run in configuration order. Set `stop-on-match: true` on a rule to stop
+evaluating later rules after that rule matches and adds all its labels. Labels
+from earlier matching rules are retained. A rule that does not match never
+stops evaluation. The default is `false`, so all rules are evaluated.
+
+Set `fallback: true` on one rule to add its labels when no ordinary rule
+matches. A fallback rule must not specify matchers. It runs after ordinary
+rules regardless of its position in the list, including when it is the only
+rule. The default is `false`; an ordinary rule without matchers adds no labels.
+Only one fallback rule is supported. `fallback: true` and `stop-on-match: true`
+are mutually exclusive.
+
+Without a fallback rule, a run with no matches adds no labels. An empty
+`autolabeler: []` list also adds no labels. Existing labels do not affect rule
+matching or fallback selection.
+
+Set top-level `sync-labels: true` in the configuration to remove configured
+labels that are not selected by the current run. The default is `false`, which
+preserves the existing behavior of only adding labels. With syncing enabled,
+changing a PR title from `fix: ...` to `feat: ...` can replace a configured
+`patch` label with `minor`. Include the `edited` event in your workflow to
+reevaluate title and body changes.
+
+Syncing manages labels from every valid rule, including fallback labels and
+rules skipped by `stop-on-match`. A label stays when any evaluated rule selects
+it. Matching an ordinary rule removes stale fallback labels; selecting the
+fallback removes stale ordinary labels. Labels outside the current valid rules
+are preserved, including labels whose rules were removed from the config or
+skipped because of invalid regular expressions. An empty rule list removes no
+labels. Configured labels added manually are also managed. Label names are
+compared without regard to case. The `dry-run` input reports proposed additions
+and removals without changing labels. The `labels` output remains the labels
+selected by the configuration.
 
 ```yml
 # .github/release-drafter.yml
+sync-labels: true
 autolabeler:
-  - label: 'chore'
+  - labels: ['chore', 'documentation']
     files:
       - '*.md'
     branch:
       - '/docs{0,1}\/.+/'
-  - label: 'bug'
+  - labels: ['bug']
+    stop-on-match: true
     branch:
       - '/fix\/.+/'
     title:
       - '/fix/i'
-  - label: 'enhancement'
+  - labels: ['enhancement']
     branch:
       - '/feature\/.+/'
     body:
       - '/JIRA-[0-9]{1,4}/'
+  - labels: ['needs-triage', 'uncategorized']
+    fallback: true
 
 # Add the remaining Release Drafter configuration here.
 ```
+
+In this example, a matching documentation rule adds both `chore` and
+`documentation`. A matching bug rule adds `bug` and skips the enhancement rule,
+while keeping any documentation labels already selected. A pull request that
+matches none of the ordinary rules receives `needs-triage` and `uncategorized`.
 
 ## Prerelease workflow
 
@@ -711,14 +901,14 @@ jobs:
   update_full_release_draft:
     runs-on: ubuntu-slim
     steps:
-      - uses: release-drafter/release-drafter@v7
+      - uses: release-drafter/release-drafter@v8
         with:
           prerelease: false # the default
           # Add the remaining configuration here.
   update_prerelease_draft:
     runs-on: ubuntu-slim
     steps:
-      - uses: release-drafter/release-drafter@v7
+      - uses: release-drafter/release-drafter@v8
         with:
           prerelease: true
           # Use a Semantic Versioning identifier such as alpha, beta, or rc.
@@ -746,6 +936,8 @@ prerelease contents.
 > - A configuration-file `prerelease-identifier` enables `prerelease: true`
 >   unless the workflow has a `prerelease: false` action input. A
 >   `prerelease-identifier` action input always enables `prerelease: true`.
+> - Prereleases always use `latest: false`, including when a prerelease
+>   identifier enables prerelease mode automatically.
 
 Set `include-pre-releases: true` to include changes since the last prerelease
 instead of the last stable release. The stable release body then contains only
@@ -788,18 +980,45 @@ corresponding values in `release-drafter.yml`.
 
 The Release Drafter action sets outputs for later workflow steps.
 
-| Output             | Description                                                                                             |
-| ------------------ | ------------------------------------------------------------------------------------------------------- |
-| `id`               | The ID of the release that was created or updated.                                                      |
-| `name`             | The name of this release.                                                                               |
-| `tag_name`         | The name of the tag associated with this release.                                                       |
-| `body`             | The body of the drafted release.                                                                        |
-| `html_url`         | The URL for viewing the release. For example, `https://github.com/octocat/Hello-World/releases/v1.0.0`. |
-| `upload_url`       | The URL for uploading release assets.                                                                   |
-| `resolved_version` | Version from the [version resolver](#version-resolver). Example: `6.3.1`.                               |
-| `major_version`    | Major component of the resolved version. Example: `6` for `6.3.1`.                                      |
-| `minor_version`    | Minor component of the resolved version. Example: `3` for `6.3.1`.                                      |
-| `patch_version`    | Patch component of the resolved version. Example: `1` for `6.3.1`.                                      |
+| Output             | Description                                                                                                               |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `id`               | The ID of the release that was created or updated.                                                                        |
+| `name`             | The name of this release.                                                                                                 |
+| `tag_name`         | The name of the tag associated with this release.                                                                         |
+| `labels`           | A JSON array of unique, sorted labels matched by configuration conditions on included merged PRs. Empty results are `[]`. |
+| `body`             | The body of the drafted release.                                                                                          |
+| `html_url`         | The URL for viewing the release. For example, `https://github.com/octocat/Hello-World/releases/v1.0.0`.                   |
+| `upload_url`       | The URL for uploading release assets.                                                                                     |
+| `resolved_version` | Version from the [version resolver](#version-resolver). Example: `6.3.1`.                                                 |
+| `major_version`    | Major component of the resolved version. Example: `6` for `6.3.1`.                                                        |
+| `minor_version`    | Minor component of the resolved version. Example: `3` for `6.3.1`.                                                        |
+| `patch_version`    | Patch component of the resolved version. Example: `1` for `6.3.1`.                                                        |
+
+The `labels` output contains labels present on included merged pull requests
+that match successful `label` or `labels` conditions in the configuration. It
+includes matching pre-include conditions and selected changelog and
+version-resolver categories. It respects `labels-mode`, category exclusivity,
+and any title or path predicates in the same condition. Labels from failed
+conditions, unselected categories, excluded PRs, or labels not referenced by the
+configuration are omitted. Title-only, path-only and fallback matches add no
+labels.
+
+The output covers the comparison range used to draft the release and is also
+set in dry-run mode. Empty results or no available comparison base produce `[]`.
+
+Use it to select later workflow steps, for example deploying a service when one
+of the included pull requests matches a configured `api/user` label condition:
+
+```yaml
+- uses: release-drafter/release-drafter@v7
+  id: release
+- name: Deploy user service
+  if: contains(fromJSON(steps.release.outputs.labels), 'api/user')
+  run: ./deploy-user-service.sh
+```
+
+Drafter and Check PR return labels as JSON arrays. The Autolabeler action's
+existing `labels` output remains a comma-separated list of matched labels.
 
 ## GitHub Enterprise Server (GHES)
 
@@ -820,11 +1039,17 @@ yourself.
 
 See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for contribution instructions.
 
+After installing dependencies, run `vp hooks enable` once per clone to enable
+pre-commit checks. With the local CLI, use `npm exec -- vp hooks enable`.
+
+Maintainers: see [Releasing](docs/CONTRIBUTING.md#releasing) for the release PR
+flow and its protected GitHub and npm environments.
+
 > [!IMPORTANT]
 >
-> Before pushing, run `npm run ci` to format, lint, type-check, test, and
-> regenerate all build artifacts. The CI pipeline enforces that no uncommitted
-> changes remain after these steps.
+> Before pushing, run `vp run ci` to check formatting, lint, type-check, test, and
+> regenerate all build artifacts. Lint warnings fail the checks. The CI pipeline
+> enforces that no uncommitted changes remain after these steps.
 
 For help, open
 [a GitHub issue](https://github.com/release-drafter/release-drafter/issues/new).

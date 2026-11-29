@@ -3,6 +3,7 @@ import {
   array,
   boolean,
   literal,
+  never,
   number,
   object,
   string,
@@ -243,34 +244,54 @@ export const groupChangeSchema = object({
    */
   pattern: string().min(1),
   /**
-   * The template to use for `$TITLE` of a merged entry. Expands `$GROUP`, every `$GROUP_<NAME>` and, for every other capture group, `$FIRST_<NAME>` and `$LAST_<NAME>`.
+   * The template to use for `$CHANGE_TITLE` of a grouped entry. Expands `$GROUP`, every `$GROUP_<NAME>` and, for every other capture group, `$FIRST_<NAME>` and `$LAST_<NAME>`.
    */
   'title-template': string().min(1),
 })
 
 export const exclusiveConfigSchema = object({
   /**
-   * The template to use for each merged change.
+   * Include commits that are not associated with a pull request as changes.
+   */
+  'include-commits': boolean().optional().default(false),
+  /**
+   * The generic fallback template for every change.
    */
   'change-template': string()
     .optional()
-    .default('* $TITLE (#$NUMBER) $AUTHORS'),
+    .default('* $CHANGE_TITLE ($CHANGE_REFERENCE) $CHANGE_AUTHORS'),
   /**
-   * The template to use for each author in `$AUTHORS`.
+   * An optional pull-request-specific template. Falls back to change-template.
+   */
+  'pr-template': string().optional(),
+  /**
+   * An optional commit-specific template. Falls back to change-template.
+   */
+  'commit-template': string().optional(),
+  /**
+   * The template to use for each author in `$CHANGE_AUTHORS`.
    */
   'change-author-template': string().optional().default('$AUTHOR_MENTION'),
   /**
-   * The separator to use between authors in `$AUTHORS`.
+   * Exclude bot co-authors from `$CHANGE_AUTHORS`. Pull request authors are always retained.
+   */
+  'change-authors-exclude-bots': boolean().optional().default(false),
+  /**
+   * The separator to use between authors in `$CHANGE_AUTHORS`.
    */
   'change-authors-separator': string().optional().default(', '),
   /**
-   * An optional separator to use before the final author in `$AUTHORS`.
+   * An optional separator to use before the final author in `$CHANGE_AUTHORS`.
    */
   'change-authors-final-separator': string().optional(),
   /**
-   * Characters to escape in `$TITLE` when inserting into `change-template` so that they are not interpreted as Markdown format characters.
+   * Characters to escape in change titles when inserting them into a change template so that they are not interpreted as Markdown format characters.
    */
   'change-title-escapes': string().optional(),
+  /**
+   * Characters to escape in change bodies before template insertion. Uses title escaping rules with multiline backtick matches.
+   */
+  'change-body-escapes': string().optional(),
   /**
    * The template to use for when there’s no changes.
    */
@@ -328,7 +349,9 @@ export const exclusiveConfigSchema = object({
    */
   'new-contributor-template': string()
     .optional()
-    .default('* $AUTHOR_MENTION made their first contribution in #$NUMBER'),
+    .default(
+      '* $AUTHOR_MENTION made their first contribution in $CHANGE_REFERENCE',
+    ),
   /**
    * The template to use for `$NEW_CONTRIBUTORS` when there are no new contributors to list.
    */
@@ -340,9 +363,9 @@ export const exclusiveConfigSchema = object({
    */
   'no-contributors-template': string().optional().default('No contributors'),
   /**
-   * Sort changelog by merged_at or title.
+   * Sort changelog by change date or title.
    */
-  'sort-by': zenum(['merged_at', 'title']).optional().default('merged_at'),
+  'sort-by': zenum(['date', 'title']).optional().default('date'),
   /**
    * Sort changelog in ascending or descending order.
    */
@@ -362,10 +385,32 @@ export const exclusiveConfigSchema = object({
    * Search and replace content in the generated changelog body.
    */
   replacers: array(
-    object({
-      search: string().min(1),
-      replace: string().min(0),
-    }),
+    union([
+      object({
+        search: string().min(1),
+        replace: string().min(0),
+        section: never().optional(),
+        /**
+         * Where to apply the replacer. Defaults to `global`, the generated release body. Change title/body targets run before escaping.
+         */
+        target: zenum(['global', 'change-body', 'change-title']).optional(),
+        /**
+         * When search does not match, retain the current input (`full`, the default) or replace it with an empty string.
+         */
+        'not-found': zenum(['empty', 'full']).optional(),
+      }),
+      object({
+        /** Select the section under an ATX heading, such as `## Release information`. */
+        section: string().regex(
+          /^#{1,6}[ \t]+(?=[^\r\n]*[^# \t\r\n])\S[^\r\n]*$/,
+          'Use a nonempty ATX heading, such as ## Release information',
+        ),
+        target: literal('change-body'),
+        search: never().optional(),
+        replace: never().optional(),
+        'not-found': zenum(['empty', 'full']).optional(),
+      }),
+    ]),
   )
     .optional()
     .default([]),

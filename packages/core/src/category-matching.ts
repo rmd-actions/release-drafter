@@ -1,13 +1,13 @@
 import { CommitParser } from 'conventional-commits-parser'
 import type { IncrementType } from 'verkit'
+import { changeForCategory } from './change.ts'
 import { createPathMatcher } from './path-matcher.ts'
-import type { ParsedConfig, PullRequest } from './types.ts'
+import type { Change, ParsedConfig, PullRequest } from './types.ts'
 
 type ReleaseType = Exclude<IncrementType, 'release'>
 type ParsedCategory = ParsedConfig['categories'][number]
 type ParsedCondition = ParsedCategory['when'][number]
 type LabelsMode = ParsedCondition['labels-mode']
-type PathsMode = ParsedCondition['paths-mode']
 
 export type PullRequestLike = Partial<
   Pick<PullRequest, 'title' | 'labels' | 'changedFiles'>
@@ -31,7 +31,7 @@ const getPullRequestLabels = (pullRequest: PullRequestLike) =>
 const matchesValues = (
   actualValues: string[],
   expectedValues: string[],
-  mode: LabelsMode | PathsMode,
+  mode: LabelsMode,
 ) => {
   const actual = unique(actualValues)
   const expected = unique(expectedValues)
@@ -190,9 +190,29 @@ export const evaluateCategories = (
     undefined,
   )
 
+  const matchedCategories: ParsedCategory[] = [
+    ...preIncludes.filter((category) => matchesCategory(category, pullRequest)),
+    ...(includedByPrecondition
+      ? preExcludes.filter((category) => matchesCategory(category, pullRequest))
+      : []),
+    ...changelog.categories,
+    ...version.categories,
+  ]
+  const actualLabels = getPullRequestLabels(pullRequest)
+  const matchedLabels = unique(
+    matchedCategories.flatMap((category) =>
+      category.when
+        .filter((condition) => matchesCategoryCondition(condition, pullRequest))
+        .flatMap((condition) =>
+          condition.labels.filter((label) => actualLabels.includes(label)),
+        ),
+    ),
+  ).sort()
+
   return {
     included,
     excluded,
+    matchedLabels,
     changelogCategories: changelog.categories,
     versionResolverCategories: version.categories,
     usedChangelogFallback: changelog.usedFallback,
@@ -212,6 +232,15 @@ export const filterPullRequestsByPreCategories = <Pr extends PullRequestLike>(
 ) =>
   pullRequests.filter(
     (pullRequest) => evaluateCategories(pullRequest, categories).included,
+  )
+
+export const filterChangesByPreCategories = (
+  changes: Change[],
+  categories: ParsedConfig['categories'],
+) =>
+  changes.filter(
+    (change) =>
+      evaluateCategories(changeForCategory(change), categories).included,
   )
 
 export const needsPullRequestChangedFiles = (

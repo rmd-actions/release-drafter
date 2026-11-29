@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { Logger } from '../ports.ts'
 import {
   commonConfigSchema,
@@ -9,10 +9,10 @@ import {
 } from './index.ts'
 
 const logger = {
-  debug: vi.fn(),
-  info: vi.fn(),
-  warning: vi.fn(),
-  error: vi.fn(),
+  debug: vi.fn<(message: string) => void>(),
+  info: vi.fn<(message: string) => void>(),
+  warning: vi.fn<(error: string | Error) => void>(),
+  error: vi.fn<(error: string | Error) => void>(),
 } satisfies Logger
 
 const migrationDocumentationUrl =
@@ -22,6 +22,128 @@ describe('parseCategories', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
+
+  it.each([
+    {
+      type: 'pre-exclude' as const,
+      deprecated: { 'exclude-labels': ['skip'] },
+    },
+    {
+      type: 'pre-exclude' as const,
+      deprecated: { 'exclude-paths': ['docs/**'] },
+    },
+    {
+      type: 'pre-include' as const,
+      deprecated: { 'include-labels': ['feature'] },
+    },
+    {
+      type: 'pre-include' as const,
+      deprecated: { 'include-paths': ['src/**'] },
+    },
+  ])(
+    'rejects migration into an existing $type category: $deprecated',
+    ({ type, deprecated }) => {
+      const config = configSchema.parse({
+        template: '$CHANGES',
+        categories: [{ type, when: { label: 'explicit' } }],
+        ...deprecated,
+      })
+      expect(() => parseCategories(config, config, logger)).toThrow(
+        `A '${type}' category already exists`,
+      )
+    },
+  )
+
+  it('rejects a deprecated version default that conflicts with an explicit fallback resolver', () => {
+    const config = configSchema.parse({
+      template: '$CHANGES',
+      'version-resolver': { default: 'major' },
+      categories: [
+        { type: 'changelog', when: { label: 'feature' } },
+        { type: 'version-resolver', when: { label: 'breaking' } },
+        { type: 'version-resolver', when: [] },
+      ],
+    })
+    expect(() => parseCategories(config, config, logger)).toThrow(
+      "A 'version-resolver' category with no 'when' condition already exists",
+    )
+  })
+
+  it.each(['include', 'exclude'] as const)(
+    'migrates a deprecated %s path without adding label constraints',
+    (kind) => {
+      const config = configSchema.parse({
+        template: '$CHANGES',
+        [`${kind}-paths`]: ['src/**'],
+      })
+      const parsed = parseCategories(config, config, logger)
+      expect(parsed).toContainEqual({
+        type: `pre-${kind}`,
+        when: [
+          {
+            labels: [],
+            'labels-mode': 'any',
+            paths: ['src/**'],
+            'paths-mode': 'any',
+          },
+        ],
+      })
+    },
+  )
+
+  it.each(['pre-include', 'pre-exclude', 'version-resolver'] as const)(
+    'warns about ignored display options on %s categories',
+    (type) => {
+      const config = configSchema.parse({
+        template: '$CHANGES',
+        categories: [
+          {
+            type,
+            title: 'Ignored',
+            'semver-increment': 'major',
+            when: { label: 'feature' },
+          },
+        ],
+      })
+      const parsed = parseCategories(config, config, logger)
+      expect(parsed[0]).not.toHaveProperty('title')
+      expect(logger.warning).toHaveBeenCalledWith(
+        `Title "Ignored" ignored for category of type "${type}"`,
+      )
+      expect(Object.hasOwn(parsed[0] ?? {}, 'semver-increment')).toBe(
+        type === 'version-resolver',
+      )
+      const ignoredIncrementWarning = `"semver-increment" "major" ignored for category of type "${type}"`
+      expect(
+        logger.warning.mock.calls.some(
+          ([message]) => message === ignoredIncrementWarning,
+        ),
+      ).toBe(type !== 'version-resolver')
+    },
+  )
+
+  it.each([undefined, []])(
+    'preserves deprecated category labels when when is absent or empty: %j',
+    (when) => {
+      const config = configSchema.parse({ template: '$CHANGES' })
+      const parsed = parseCategories(
+        { categories: [{ labels: ['feature'], when }] },
+        config,
+        logger,
+      )
+      expect(parsed[0]?.when).toEqual([
+        {
+          labels: ['feature'],
+          'labels-mode': 'any',
+          paths: [],
+          'paths-mode': 'any',
+        },
+      ])
+      expect(logger.warning).toHaveBeenCalledWith(
+        expect.stringContaining('deprecated'),
+      )
+    },
+  )
 
   it('migrates deprecated top-level include/exclude and version-resolver config into categories', () => {
     const config = configSchema.parse({
@@ -558,5 +680,60 @@ describe('parseCategories', () => {
     )
 
     expect(parsed[0]?.when).toEqual([])
+  })
+
+  it('defaults to generic change templates and date sorting', () => {
+    const config = configSchema.parse({})
+
+    expect(config).toMatchObject({
+      'include-commits': false,
+      'change-template': '* $CHANGE_TITLE ($CHANGE_REFERENCE) $CHANGE_AUTHORS',
+      'sort-by': 'date',
+      'sort-direction': 'descending',
+    })
+    expect(config['pr-template']).toBeUndefined()
+    expect(config['commit-template']).toBeUndefined()
+  })
+
+  it.each([
+    ['change-template', '* $TITLE'],
+    ['pr-template', '* #$NUMBER'],
+    ['pr-template', '* $NUMBERS'],
+    ['commit-template', '* $AUTHOR'],
+  ] as const)('rejects legacy variables in %s', (key, template) => {
+    const config = configSchema.parse({
+      commitish: 'main',
+      [key]: template,
+    })
+
+    expect(() => mergeInputAndConfig({ config, input: {}, logger })).toThrow(
+      `'${key}' uses variables removed from change-entry templates`,
+    )
+  })
+
+  it('accepts variables that remain valid outside change-entry templates', () => {
+    const config = configSchema.parse({
+      commitish: 'main',
+      'category-template': '$TITLE',
+      'change-author-template': '$AUTHOR $AUTHOR_MENTION $AUTHOR_URL',
+      'new-contributor-template':
+        '$AUTHOR $AUTHOR_MENTION $AUTHOR_URL $CHANGE_REFERENCE',
+      'version-template': '$MAJOR.$MINOR.$PATCH$PRERELEASE',
+    })
+
+    expect(() =>
+      mergeInputAndConfig({ config, input: {}, logger }),
+    ).not.toThrow()
+  })
+
+  it('rejects removed pull-request variables in new-contributor-template', () => {
+    const config = configSchema.parse({
+      commitish: 'main',
+      'new-contributor-template': '* $AUTHOR in #$NUMBER at $URL',
+    })
+
+    expect(() => mergeInputAndConfig({ config, input: {}, logger })).toThrow(
+      "'new-contributor-template' uses removed variables: $NUMBER, $URL",
+    )
   })
 })

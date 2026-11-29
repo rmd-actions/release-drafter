@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vite-plus/test'
 import { evaluateCategories } from './category-matching.ts'
 import { configSchema, mergeInputAndConfig } from './config/index.ts'
 import type { ForgeAdapter, Logger } from './ports.ts'
@@ -16,12 +16,12 @@ import type {
   ReleasePayload,
 } from './types.ts'
 
-const logger: Logger = {
-  debug: vi.fn(),
-  info: vi.fn(),
-  warning: vi.fn(),
-  error: vi.fn(),
-}
+const logger = {
+  debug: vi.fn<(message: string) => void>(),
+  info: vi.fn<(message: string) => void>(),
+  warning: vi.fn<(error: string | Error) => void>(),
+  error: vi.fn<(error: string | Error) => void>(),
+} satisfies Logger
 const condition = (overrides: Record<string, unknown> = {}) => ({
   labels: [],
   'labels-mode': 'any' as const,
@@ -101,33 +101,144 @@ const orchestrationConfig = () =>
     input: {},
     logger,
   })
-const adapter = (params: {
-  draftReleases: boolean
-  releases: Release[]
-}): ForgeAdapter => ({
-  capabilities: { draftReleases: params.draftReleases },
-  listReleases: vi.fn().mockResolvedValue(params.releases),
-  findChanges: vi.fn().mockResolvedValue({
-    commits: [],
-    pullRequests: [],
-    newContributorLogins: new Set<string>(),
-  }),
-  resolveCommitish: vi
-    .fn()
-    .mockImplementation(({ commitish }) => Promise.resolve(commitish)),
-  createRelease: vi
-    .fn()
-    .mockImplementation(({ payload }) =>
-      Promise.resolve(release({ id: 'created', tagName: payload.tag })),
-    ),
-  updateRelease: vi
-    .fn()
-    .mockImplementation(({ release: existingRelease }) =>
-      Promise.resolve(existingRelease),
-    ),
-})
+const adapter = (params: { draftReleases: boolean; releases: Release[] }) =>
+  ({
+    capabilities: { draftReleases: params.draftReleases },
+    listReleases: vi
+      .fn<ForgeAdapter['listReleases']>()
+      .mockResolvedValue(params.releases),
+    findChanges: vi.fn<ForgeAdapter['findChanges']>().mockResolvedValue({
+      commits: [],
+      pullRequests: [],
+      newContributorLogins: new Set<string>(),
+    }),
+    resolveCommitish: vi
+      .fn<ForgeAdapter['resolveCommitish']>()
+      .mockImplementation(({ commitish }) => Promise.resolve(commitish)),
+    createRelease: vi
+      .fn<ForgeAdapter['createRelease']>()
+      .mockImplementation(({ payload }) =>
+        Promise.resolve(release({ id: 'created', tagName: payload.tag })),
+      ),
+    updateRelease: vi
+      .fn<ForgeAdapter['updateRelease']>()
+      .mockImplementation(({ release: existingRelease }) =>
+        Promise.resolve(existingRelease),
+      ),
+  }) satisfies ForgeAdapter
 
 describe('evaluateCategories', () => {
+  it.each([
+    { mode: 'any', actual: ['feature', 'unrelated'], expected: ['feature'] },
+    {
+      mode: 'all',
+      actual: ['feature', 'approved', 'unrelated'],
+      expected: ['approved', 'feature'],
+    },
+    { mode: 'all', actual: ['feature'], expected: [] },
+    { mode: 'only', actual: ['feature'], expected: ['feature'] },
+    { mode: 'only', actual: ['feature', 'unrelated'], expected: [] },
+    {
+      mode: 'exactly',
+      actual: ['feature', 'approved', 'feature'],
+      expected: ['approved', 'feature'],
+    },
+    { mode: 'exactly', actual: ['feature'], expected: [] },
+  ])(
+    'reports present matched labels for labels-mode $mode',
+    ({ mode, actual, expected }) => {
+      const parsed = mergeInputAndConfig({
+        config: configSchema.parse({
+          categories: [
+            {
+              title: 'Features',
+              when: {
+                labels: ['feature', 'approved', 'feature'],
+                'labels-mode': mode,
+              },
+            },
+          ],
+        }),
+        input: {},
+        defaultCommitish: 'main',
+        logger,
+      })
+      expect(
+        evaluateCategories({ labels: actual }, parsed.categories).matchedLabels,
+      ).toEqual(expected)
+    },
+  )
+
+  it('reports only successful conditions in selected categories, including version rules', () => {
+    const parsed = mergeInputAndConfig({
+      config: configSchema.parse({
+        categories: [
+          {
+            title: 'Features',
+            exclusive: true,
+            when: [
+              { labels: ['feature', 'absent'] },
+              { label: 'blocked-title', conventional: { type: 'fix' } },
+              { label: 'blocked-path', path: 'docs/**' },
+            ],
+          },
+          { title: 'Unselected', when: { label: 'after-exclusive' } },
+          {
+            type: 'version-resolver',
+            when: { label: 'major' },
+            'semver-increment': 'major',
+          },
+        ],
+      }),
+      input: {},
+      defaultCommitish: 'main',
+      logger,
+    })
+    expect(
+      evaluateCategories(
+        {
+          title: 'feat: user',
+          changedFiles: ['src/user.ts'],
+          labels: [
+            'feature',
+            'blocked-title',
+            'blocked-path',
+            'after-exclusive',
+            'major',
+            'unrelated',
+          ],
+        },
+        parsed.categories,
+      ).matchedLabels,
+    ).toEqual(['feature', 'major'])
+  })
+
+  it('returns no labels for title-only, path-only or fallback matches', () => {
+    const parsed = mergeInputAndConfig({
+      config: configSchema.parse({
+        categories: [
+          {
+            title: 'Features',
+            when: [{ conventional: { type: 'feat' } }, { label: 'feature' }],
+          },
+          { title: 'Paths', when: { path: 'src/**' }, exclusive: false },
+          { title: 'Other' },
+        ],
+      }),
+      input: {},
+      defaultCommitish: 'main',
+      logger,
+    })
+    for (const title of ['feat: user', 'old title']) {
+      expect(
+        evaluateCategories(
+          { title, labels: ['unrelated'], changedFiles: ['src/user.ts'] },
+          parsed.categories,
+        ).matchedLabels,
+      ).toEqual([])
+    }
+  })
+
   it('combines conventional, labels, paths, prefilters, exclusivity, and version rules', () => {
     const result = evaluateCategories(
       {
@@ -201,7 +312,10 @@ describe('release write protection', () => {
   })
 
   it('never invokes create or update writes during dry-run', async () => {
-    const adapter = { createRelease: vi.fn(), updateRelease: vi.fn() }
+    const adapter = {
+      createRelease: vi.fn<ForgeAdapter['createRelease']>(),
+      updateRelease: vi.fn<ForgeAdapter['updateRelease']>(),
+    }
     const createPlan = buildReleasePlan({
       input: { dryRun: true },
       releasePayload: payload,
@@ -231,8 +345,12 @@ describe('release write protection', () => {
     const createdRelease = release({ id: 'created', tagName: payload.tag })
     const updatedRelease = release({ id: 'updated', tagName: payload.tag })
     const adapter = {
-      createRelease: vi.fn().mockResolvedValue(createdRelease),
-      updateRelease: vi.fn().mockResolvedValue(updatedRelease),
+      createRelease: vi
+        .fn<ForgeAdapter['createRelease']>()
+        .mockResolvedValue(createdRelease),
+      updateRelease: vi
+        .fn<ForgeAdapter['updateRelease']>()
+        .mockResolvedValue(updatedRelease),
     }
     const draftRelease = release({ id: 'draft', tagName: 'v0.9.0' })
 
@@ -399,6 +517,101 @@ describe('draftRelease', () => {
     serverUrl: 'https://github.com',
   }
 
+  it.each(['create', 'update', 'dry-run'] as const)(
+    'returns only matched configuration labels from included pull requests for %s',
+    async (action) => {
+      const forge = adapter({
+        draftReleases: true,
+        releases: [
+          release({ tagName: 'v1.0.0' }),
+          ...(action === 'update'
+            ? [release({ tagName: 'v1.1.0', draft: true })]
+            : []),
+        ],
+      })
+      vi.mocked(forge.findChanges).mockResolvedValue({
+        commits: [],
+        newContributorLogins: new Set<string>(),
+        pullRequests: [
+          {
+            number: 1,
+            title: 'feat: user',
+            labels: ['included', 'api/user', 'shared', ''],
+            changedFiles: ['src/user.ts'],
+          },
+          {
+            number: 2,
+            title: 'fix: billing',
+            labels: [
+              'shared',
+              'api/billing',
+              'included',
+              'comma,quote"',
+              'ready',
+            ],
+            changedFiles: ['src/billing.ts'],
+          },
+          {
+            number: 3,
+            title: 'docs: excluded',
+            labels: ['included', 'docs-only'],
+            changedFiles: ['docs/readme.md'],
+          },
+          { number: 4, title: 'feat: not included', labels: ['other-service'] },
+          { number: 5, title: 'fix: unlabeled' },
+        ],
+      })
+      const config = orchestrationConfig()
+      config.categories = categories
+      const result = await draftRelease({
+        adapter: forge,
+        config,
+        input: { publish: false, dryRun: action === 'dry-run' },
+        logger,
+        repository,
+      })
+      expect(result.plan.action).toBe(action)
+      expect(result.labels).toEqual(['included', 'ready'])
+      expect(result.releasePayload).not.toHaveProperty('labels')
+    },
+  )
+
+  it.each([
+    { pullRequests: [] },
+    { pullRequests: [{ number: 1, title: 'fix: unlabeled' }] },
+  ])(
+    'returns an empty label array when changes have no labels',
+    async ({ pullRequests }) => {
+      const forge = adapter({ draftReleases: true, releases: [release()] })
+      vi.mocked(forge.findChanges).mockResolvedValue({
+        commits: [],
+        pullRequests,
+        newContributorLogins: new Set<string>(),
+      })
+      const result = await draftRelease({
+        adapter: forge,
+        config: orchestrationConfig(),
+        input: { publish: false, dryRun: true },
+        logger,
+        repository,
+      })
+      expect(result.labels).toEqual([])
+    },
+  )
+
+  it('returns an empty label array when no comparison base is available', async () => {
+    const forge = adapter({ draftReleases: true, releases: [] })
+    const result = await draftRelease({
+      adapter: forge,
+      config: orchestrationConfig(),
+      input: { publish: false, dryRun: true },
+      logger,
+      repository,
+    })
+    expect(forge.findChanges).not.toHaveBeenCalled()
+    expect(result.labels).toEqual([])
+  })
+
   it('uses an explicit from only as the change comparison base', async () => {
     const existingDraft = release({
       id: 'draft',
@@ -430,6 +643,29 @@ describe('draftRelease', () => {
     })
   })
 
+  it('requests pull request URLs used by the new contributor template', async () => {
+    const forge = adapter({
+      draftReleases: true,
+      releases: [release({ tagName: 'v1.0.0' })],
+    })
+    const config = orchestrationConfig()
+    config['new-contributor-template'] = '* $CHANGE_URL'
+
+    await draftRelease({
+      adapter: forge,
+      config,
+      input: { publish: false, dryRun: true },
+      logger,
+      repository,
+    })
+
+    expect(forge.findChanges).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pullRequestFields: expect.objectContaining({ url: true }),
+      }),
+    )
+  })
+
   it('finds changes from an explicit from without a selected release', async () => {
     const forge = adapter({ draftReleases: true, releases: [] })
 
@@ -448,6 +684,26 @@ describe('draftRelease', () => {
     )
     expect(result.releasePayload.targetCommitish).toBe('main')
     expect(result.releasePayload.resolvedVersion).toBe('0.0.1')
+    expect(result.releasePayload.body).not.toContain(
+      'without a comparison baseline',
+    )
+  })
+
+  it('warns about a missing baseline without a selected release or from', async () => {
+    const forge = adapter({ draftReleases: true, releases: [] })
+
+    const result = await draftRelease({
+      adapter: forge,
+      config: orchestrationConfig(),
+      input: { publish: false, dryRun: true },
+      logger,
+      repository,
+    })
+
+    expect(forge.findChanges).not.toHaveBeenCalled()
+    expect(result.releasePayload.body).toContain(
+      'without a comparison baseline',
+    )
   })
 
   it('uses the selected last release tag as the default comparison base', async () => {

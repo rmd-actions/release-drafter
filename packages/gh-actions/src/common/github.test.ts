@@ -2,11 +2,25 @@ import type {
   GitHubAdapter,
   GitHubAdapterOptions,
 } from '@release-drafter/github-adapter'
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getGitHubAdapter } from './github.ts'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { getGitHubAdapter, getGitHubAdapterOptions } from './github.ts'
+
+vi.unmock(import('./github-fetch.ts'))
 
 describe('Action GitHub adapter composition', () => {
   afterEach(() => vi.unstubAllEnvs())
+
+  it('supplies proxy-aware fetch without changing request defaults', () => {
+    vi.stubEnv('VITEST', 'true')
+    vi.stubEnv('HTTPS_PROXY', 'http://proxy.example.com:8080')
+
+    const options = getGitHubAdapterOptions('action-token')
+
+    expect(options.fetch).toBeTypeOf('function')
+    expect(options.fetch).not.toBe(globalThis.fetch)
+    expect(options.requestRetries).toBeUndefined()
+    expect(options.requestAgent).toBeUndefined()
+  })
 
   it('reuses the adapter for one action token', () => {
     const first = getGitHubAdapter('shared-action-token')
@@ -26,7 +40,7 @@ describe('Action GitHub adapter composition', () => {
     vi.stubEnv('GITHUB_SERVER_URL', 'https://github.example.test')
     vi.stubEnv('GITHUB_API_URL', 'https://github.example.test/api/v3')
     vi.stubEnv('GITHUB_GRAPHQL_URL', 'https://github.example.test/api/graphql')
-    const factory = vi.fn(
+    const factory = vi.fn<(_options: GitHubAdapterOptions) => GitHubAdapter>(
       (_options: GitHubAdapterOptions) => ({}) as GitHubAdapter,
     )
 

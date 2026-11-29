@@ -32,11 +32,14 @@ type GitLabUser = {
 }
 export type GitLabCommit = {
   id?: string
+  title?: string
   message?: string
   author_name?: string
+  author_email?: string
   authored_date?: string
   committed_date?: string
   created_at?: string
+  web_url?: string
 }
 export type GitLabMergeRequest = {
   iid?: number
@@ -246,7 +249,20 @@ class GitLabTransport {
           if (Array.isArray(value)) {
             for (const item of value)
               url.searchParams.append(`${key}[]`, String(item))
-          } else url.searchParams.set(key, String(value))
+          } else {
+            if (
+              typeof value !== 'string' &&
+              typeof value !== 'number' &&
+              typeof value !== 'boolean' &&
+              typeof value !== 'bigint' &&
+              typeof value !== 'symbol'
+            ) {
+              throw new TypeError(
+                `GitLab query parameter "${key}" must be a primitive value or array`,
+              )
+            }
+            url.searchParams.set(key, String(value))
+          }
         }
         const authHeaders = Object.fromEntries(
           await Promise.all(
@@ -410,7 +426,8 @@ export class GitLabClient {
     this.api = new Gitlab({
       token: options.token,
       host,
-      queryTimeout: null,
+      // Disable GitBeaker's timeout; the transport times each request attempt.
+      queryTimeout: 0,
       requesterFn: this.transport.requesterFn as never,
     }) as unknown as GitLabApi
   }
@@ -505,9 +522,12 @@ export class GitLabClient {
             `GitLab pagination received more items than the advertised total of ${advertisedTotal}`,
           )
         if (items.length === advertisedTotal) return items
+        if (response.data.length === 0)
+          throw new Error(
+            `GitLab pagination was incomplete: expected ${advertisedTotal} items but received ${items.length}`,
+          )
       } else if (!hasNextPage(response) && response.data.length < pageSize)
         return items
-      if (!hasNextPage(response) && response.data.length === 0) return items
     }
     throw new Error(
       `GitLab pagination reached the ${this.limits.maxPages} page limit before proving completion`,
