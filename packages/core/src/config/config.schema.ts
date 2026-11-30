@@ -3,6 +3,7 @@ import {
   array,
   boolean,
   literal,
+  never,
   number,
   object,
   string,
@@ -272,6 +273,10 @@ export const exclusiveConfigSchema = object({
    */
   'change-title-escapes': string().optional(),
   /**
+   * Characters to escape in `$BODY` when inserting into `change-template`. Uses title escaping rules with multiline backtick matches.
+   */
+  'change-body-escapes': string().optional(),
+  /**
    * The template to use for when there’s no changes.
    */
   'no-changes-template': string().optional().default('* No changes'),
@@ -362,10 +367,32 @@ export const exclusiveConfigSchema = object({
    * Search and replace content in the generated changelog body.
    */
   replacers: array(
-    object({
-      search: string().min(1),
-      replace: string().min(0),
-    }),
+    union([
+      object({
+        search: string().min(1),
+        replace: string().min(0),
+        section: never().optional(),
+        /**
+         * Where to apply the replacer. Defaults to `global`, the generated release body. Change title/body targets run before escaping.
+         */
+        target: zenum(['global', 'change-body', 'change-title']).optional(),
+        /**
+         * When search does not match, retain the current input (`full`, the default) or replace it with an empty string.
+         */
+        'not-found': zenum(['empty', 'full']).optional(),
+      }),
+      object({
+        /** Select the section under an ATX heading, such as `## Release information`. */
+        section: string().regex(
+          /^#{1,6}[ \t]+(?=[^\r\n]*[^# \t\r\n])\S[^\r\n]*$/,
+          'Use a nonempty ATX heading, such as ## Release information',
+        ),
+        target: literal('change-body'),
+        search: never().optional(),
+        replace: never().optional(),
+        'not-found': zenum(['empty', 'full']).optional(),
+      }),
+    ]),
   )
     .optional()
     .default([]),
