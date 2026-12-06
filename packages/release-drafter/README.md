@@ -3,7 +3,7 @@
 </h1>
 
 The public `release-drafter` package provides a forge-neutral programmatic API
-and a command-line interface. It requires Node.js 24 or later.
+and a command-line interface. It requires Node.js 24.16 or later.
 
 ## CLI
 
@@ -67,7 +67,7 @@ Options:
       --dry-run                Calculate without writing
       --publish [true|false]   Publish the release when true (default: false)
       --prerelease [true|false]
-      --latest [true|false]
+      --latest [true|false|legacy]
       --json                   Write one JSON result document to stdout
       --forge <name>           github, gitea, forgejo, or gitlab
       --server-url <url>       Forge web URL
@@ -78,8 +78,9 @@ Options:
       --version                Show version
 ```
 
-`--publish`, `--prerelease`, and `--latest` accept `true` or `false`. If you omit
-the value, the CLI uses `true`.
+`--publish` and `--prerelease` accept `true` or `false`. `--latest` also accepts
+`legacy`, which lets GitHub choose the latest release. If you omit a value, the
+CLI uses `true`.
 
 GitHub is the default forge. Gitea defaults to `https://gitea.com`, Forgejo
 defaults to `https://codeberg.org`, and GitLab defaults to
@@ -364,6 +365,12 @@ created or updated release.
 successful configuration conditions on included PRs, including in dry-run mode.
 It respects compound title/path predicates and category exclusivity. It is an
 empty array when no configured labels match.
+
+The v8 `DraftReleaseConfig` uses generic change templates. Set
+`include-commits: true` to include commits without pull request associations,
+use `sort-by: date` or `title`, and use `$CHANGE_*`, `$PR_*`, and `$COMMIT_*`
+variables. The removed unprefixed per-change variables and `sort-by: merged_at`
+are not accepted.
 
 Importing `release-drafter` does not start the CLI, read environment variables,
 or perform network requests.
