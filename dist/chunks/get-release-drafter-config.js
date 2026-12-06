@@ -1,5 +1,5 @@
 import { A as info, C as stringbool, E as Minimatch, S as string, T as prettifyError, _ as boolean, b as number, g as array, h as _enum, m as ZodDefault, n as describeConfigTarget, p as escapeStringRegexp, r as ConfigError, t as composeConfigGet, v as literal, w as union, x as object, y as never } from "./config.js";
-//#region node_modules/conventional-commits-parser/dist/regex.js
+// node_modules/conventional-commits-parser/dist/regex.js
 var nomatchRegex = /(?!.*)/;
 function escape(string) {
 	return string.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -15,13 +15,15 @@ function getNotesRegex(noteKeywords, notesPattern) {
 }
 function getReferencePartsRegex(issuePrefixes, issuePrefixesCaseSensitive) {
 	if (!issuePrefixes) return nomatchRegex;
-	const flags = issuePrefixesCaseSensitive ? "g" : "gi";
-	return new RegExp(`(?:.*?)??\\s*([\\w-\\.\\/]*?)??(${joinOr(issuePrefixes)})([\\w-]+)(?=\\s|$|[,;.)\\]])`, flags);
+	const flags = issuePrefixesCaseSensitive ? "gy" : "giy";
+	const repositoryChar = "[\\w-\\.\\/]";
+	return new RegExp(`.*?(?<!${repositoryChar})(?:(${repositoryChar}+)(?!${repositoryChar}))?(${joinOr(issuePrefixes)})((?=[\\w-]*\\d)[\\w-]+)(?=\\s|$|[,;.)\\]])`, flags);
 }
-function getReferencesRegex(referenceActions) {
+function getReferencesRegex(referenceActions, separator = "") {
 	if (!referenceActions) return /()(.+)/gi;
 	const joinedKeywords = joinOr(referenceActions);
-	return new RegExp(`(${joinedKeywords})(?:\\s+(.*?))(?=(?:${joinedKeywords})|$)`, "gi");
+	const nextKeyword = `(?<!\\w)(?:${joinedKeywords})(?!\\w)`;
+	return new RegExp(`(?<!\\w)(${joinedKeywords})${separator}(?:\\s+(.*?))(?=${nextKeyword}|$)`, "gi");
 }
 function getFooterTokenRegex(issuePrefixes) {
 	const issuePrefixSeparator = issuePrefixes ? `|\\s+(?:${joinOr(issuePrefixes)})` : "";
@@ -37,13 +39,13 @@ function getParserRegexes(options = {}) {
 		notes: getNotesRegex(options.noteKeywords, options.notesPattern),
 		referenceParts: getReferencePartsRegex(options.issuePrefixes, options.issuePrefixesCaseSensitive),
 		references: getReferencesRegex(options.referenceActions),
+		footerReferences: getReferencesRegex(options.referenceActions, ":?"),
 		footerToken: getFooterTokenRegex(options.issuePrefixes),
 		mentions: /@([\w-]+)/g,
 		url: /\b(?:https?):\/\/(?:www\.)?([-a-zA-Z0-9@:%_+.~#?&//=])+\b/
 	};
 }
-//#endregion
-//#region node_modules/conventional-commits-parser/dist/utils.js
+// node_modules/conventional-commits-parser/dist/utils.js
 var SCISSOR = "------------------------ >8 ------------------------";
 /**
 * Remove leading and trailing newlines.
@@ -109,8 +111,7 @@ function assignMatchedCorrespondence(target, matches, correspondence) {
 	}
 	return target;
 }
-//#endregion
-//#region node_modules/conventional-commits-parser/dist/options.js
+// node_modules/conventional-commits-parser/dist/options.js
 var defaultOptions = {
 	noteKeywords: ["BREAKING CHANGE", "BREAKING-CHANGE"],
 	issuePrefixes: ["#"],
@@ -135,8 +136,7 @@ var defaultOptions = {
 	revertCorrespondence: ["header", "hash"],
 	fieldPattern: /^-(?=.*\w)(.*?)-$/
 };
-//#endregion
-//#region node_modules/conventional-commits-parser/dist/CommitParser.js
+// node_modules/conventional-commits-parser/dist/CommitParser.js
 /**
 * Helper to create commit object.
 * @param initialData - Initial commit data.
@@ -203,24 +203,25 @@ var CommitParser = class {
 			issue
 		};
 	}
-	parseReferences(input) {
+	parseReferences(input, isFooterToken = false) {
 		const { regexes } = this;
-		const regex = input.match(regexes.references) ? regexes.references : /()(.+)/gi;
-		const references = [];
+		const regex = isFooterToken ? regexes.footerReferences : regexes.references;
+		const sentences = [];
+		let lastIndex = 0;
 		let matches;
-		let action;
-		let sentence;
-		let reference;
 		while (true) {
 			matches = regex.exec(input);
 			if (!matches) break;
-			action = matches[1] || null;
-			sentence = matches[2] || "";
-			while (true) {
-				reference = this.parseReference(sentence, action);
-				if (!reference) break;
-				references.push(reference);
-			}
+			sentences.push([null, input.slice(lastIndex, matches.index)], [matches[1] || null, matches[2] || ""]);
+			lastIndex = regex.lastIndex;
+		}
+		sentences.push([null, input.slice(lastIndex)]);
+		const references = [];
+		let reference;
+		for (const [action, sentence] of sentences) while (true) {
+			reference = this.parseReference(sentence, action);
+			if (!reference) break;
+			references.push(reference);
 		}
 		return references;
 	}
@@ -295,7 +296,7 @@ var CommitParser = class {
 				if (this.parseMeta()) return true;
 				if (this.parseNotes()) return true;
 				isFooterToken = regexes.footerToken.test(this.currentLine());
-				commit.references.push(...this.parseReferences(this.currentLine()));
+				commit.references.push(...this.parseReferences(this.currentLine(), isFooterToken));
 				if (!isFooterToken) note.text = appendLine(note.text, this.currentLine());
 				commit.footer = appendLine(commit.footer, this.currentLine());
 				this.nextLine();
@@ -308,8 +309,9 @@ var CommitParser = class {
 	parseBodyAndFooter(isBody) {
 		const { commit, regexes } = this;
 		if (!this.isLineAvailable()) return isBody;
-		const isStillBody = !regexes.footerToken.test(this.currentLine()) && isBody;
-		commit.references.push(...this.parseReferences(this.currentLine()));
+		const isFooterToken = regexes.footerToken.test(this.currentLine());
+		const isStillBody = !isFooterToken && isBody;
+		commit.references.push(...this.parseReferences(this.currentLine(), isFooterToken));
 		if (isStillBody) commit.body = appendLine(commit.body, this.currentLine());
 		else commit.footer = appendLine(commit.footer, this.currentLine());
 		this.nextLine();
@@ -385,8 +387,7 @@ var CommitParser = class {
 		return commit;
 	}
 };
-//#endregion
-//#region packages/core/src/path-matcher.ts
+// packages/core/src/path-matcher.ts
 var trimTrailingUnescapedSpaces = (pattern) => {
 	let end = pattern.length;
 	while (end > 0 && pattern[end - 1] === " ") {
@@ -444,8 +445,7 @@ var createPathMatcher = (patterns) => {
 		return false;
 	};
 };
-//#endregion
-//#region packages/core/src/category-matching.ts
+// packages/core/src/category-matching.ts
 var conventionalParser = new CommitParser({
 	headerPattern: /^(\w*)(?:\((.*)\))?!?: (.*)$/,
 	breakingHeaderPattern: /^(\w*)(?:\((.*)\))?!: (.*)$/
@@ -556,8 +556,7 @@ var filterPullRequestsByPreCategories = (pullRequests, categories) => pullReques
 var needsPullRequestChangedFiles = (categories) => categories.some((category) => category.when.some((condition) => condition.paths.length > 0));
 var getChangelogCategories = (categories) => categories.filter((category) => category.type === "changelog");
 var getVersionResolverCategories = (categories) => categories.filter((category) => category.type === "version-resolver");
-//#endregion
-//#region packages/core/src/config/common-config.schema.ts
+// packages/core/src/config/common-config.schema.ts
 /**
 * Configuration parameters that can be specified in both
 * the config file or the action input.
@@ -569,9 +568,9 @@ var getVersionResolverCategories = (categories) => categories.filter((category) 
 */
 var commonConfigSchema = object({
 	/**
-	* A boolean indicating whether the release being created or updated should be marked as latest.
+	* Whether the release should be marked as latest, or `legacy` to let GitHub choose.
 	*/
-	latest: stringbool().or(boolean()).optional(),
+	latest: stringbool().or(boolean()).or(literal("legacy")).optional(),
 	/**
 	* Whether to draft a prerelease, with changes since another prerelease (if applicable). Default `false`.
 	*/
@@ -601,8 +600,7 @@ var commonConfigSchema = object({
 	*/
 	"filter-by-range": string().optional()
 });
-//#endregion
-//#region packages/core/src/config/config.schema.ts
+// packages/core/src/config/config.schema.ts
 /**
 * A single set of predicates that are combined with AND logic.
 * All specified predicates must be satisfied for a change to match.
@@ -841,6 +839,10 @@ var exclusiveConfigSchema = object({
 	*/
 	"change-author-template": string().optional().default("$AUTHOR_MENTION"),
 	/**
+	* Exclude bot co-authors from `$AUTHORS`. Pull request authors are always retained.
+	*/
+	"change-authors-exclude-bots": boolean().optional().default(false),
+	/**
 	* The separator to use between authors in `$AUTHORS`.
 	*/
 	"change-authors-separator": string().optional().default(", "),
@@ -1011,8 +1013,7 @@ var configSchemaDefaults = Object.fromEntries(Object.entries({
 	if (value instanceof ZodDefault) return [key, value.def.defaultValue];
 	return [key, void 0];
 }));
-//#endregion
-//#region node_modules/verkit/dist/comparison-CmVirWIW.js
+// node_modules/verkit/dist/comparison-CmVirWIW.js
 var LETTER_DASH_NUMBER = "[a-zA-Z0-9-]";
 var NUMERIC_IDENTIFIER = String.raw`0|[1-9]\d*`;
 var NUMERIC_IDENTIFIER_LOOSE = String.raw`\d+`;
@@ -1123,8 +1124,7 @@ function comparePrereleaseParsed(left, right) {
 function compareParsed(left, right) {
 	return compareMainParsed(left, right) || comparePrereleaseParsed(left, right);
 }
-//#endregion
-//#region node_modules/verkit/dist/set-BGFWKKE8.js
+// node_modules/verkit/dist/set-BGFWKKE8.js
 var STRICT_COMPARATOR = safeRegex(String.raw`^${GREATER_LESS_THAN}\s*(${FULL_PLAIN})$|^$`);
 var LOOSE_COMPARATOR$1 = safeRegex(String.raw`^${GREATER_LESS_THAN}\s*(${LOOSE_PLAIN})$|^$`);
 function formatComparator(comparator) {
@@ -1163,8 +1163,7 @@ function testComparatorSet(set, version, options) {
 	if (set.some((comparator) => !testParsedComparator(comparator, version))) return false;
 	return !version.prerelease?.length || !!options.includePrerelease || set.some((comparator) => comparatorAllowsPrerelease(comparator, version));
 }
-//#endregion
-//#region node_modules/verkit/dist/range-C5wjdo9a.js
+// node_modules/verkit/dist/range-C5wjdo9a.js
 function formatRange(range) {
 	return range.sets.map((set) => set.map(formatComparator).join(" ")).join("||");
 }
@@ -1332,8 +1331,7 @@ function satisfies(version, range, options = {}) {
 	const parsed = tryParseRange(range, options);
 	return parsed ? testRangeVersion(parsed, version) : false;
 }
-//#endregion
-//#region packages/core/src/string-to-regex.ts
+// packages/core/src/string-to-regex.ts
 var regexLiteral = /^\/.+\/[AJUXgimsux]*$/;
 var supportedFlags = /* @__PURE__ */ new Set("gimsuy");
 /** Converts a regex literal or plain text matcher into a regular expression. */
@@ -1343,8 +1341,7 @@ var stringToRegex = (search) => {
 	const flags = [...new Set(search.slice(delimiter + 1))].filter((flag) => supportedFlags.has(flag)).join("");
 	return new RegExp(search.slice(1, delimiter), flags);
 };
-//#endregion
-//#region packages/core/src/config/parse-categories.ts
+// packages/core/src/config/parse-categories.ts
 var categoryMigrationDocumentationUrl = "https://github.com/release-drafter/release-drafter/pull/1558";
 var withMigrationDocumentationLink = (message) => `${message} Migration documentation: ${categoryMigrationDocumentationUrl}`;
 var normalizeConventional = (conventional, logger) => {
@@ -1514,8 +1511,7 @@ function parseCategories(categories, deprecatedConfig, logger) {
 	}
 	return parsedCategories;
 }
-//#endregion
-//#region packages/core/src/config/parse-group-changes.ts
+// packages/core/src/config/parse-group-changes.ts
 /** Capture group names that `renderTemplate` can expand as `$FIRST_<NAME>`/`$LAST_<NAME>`. */
 var templatableName = /^[A-Za-z_]+$/;
 /** Capture group names that build the grouping key: `group` and every `group_<name>`. */
@@ -1570,8 +1566,7 @@ var captureNamesOf = (pattern) => {
 		return [];
 	}
 };
-//#endregion
-//#region packages/core/src/config/merge-input-and-config.ts
+// packages/core/src/config/merge-input-and-config.ts
 var mergeInputAndConfig = (params) => {
 	const { config: originalConfig, input, defaultCommitish, logger } = params;
 	const { "exclude-labels": excludeLabels, "include-labels": includeLabels, "include-paths": includePaths, "exclude-paths": excludePaths, "version-resolver": versionResolver, ...config } = structuredClone(originalConfig);
@@ -1584,7 +1579,7 @@ var mergeInputAndConfig = (params) => {
 	};
 	applyOverrides(config, input, logger);
 	const commitish = config.commitish || defaultCommitish || "";
-	const latest = typeof config.latest !== "boolean" ? true : config.latest;
+	const latest = config.latest ?? true;
 	const prerelease = typeof config.prerelease !== "boolean" ? false : config.prerelease;
 	const replacers = config.replacers.map((replacer) => {
 		if (replacer.section !== void 0) return replacer;
@@ -1622,9 +1617,16 @@ var applyOverrides = (config, input, logger) => {
 	applyStringOverride(config, input, "prerelease-identifier", logger);
 	applyBooleanOverride(config, input, "prerelease", logger);
 	applyBooleanOverride(config, input, "include-pre-releases", logger);
-	applyBooleanOverride(config, input, "latest", logger);
+	applyLatestOverride(config, input, logger);
 	applyStringOverride(config, input, "filter-by-range", logger);
 	applyReleaseModeOverrides(config, input, logger);
+};
+var applyLatestOverride = (config, input, logger) => {
+	const inputValue = input.latest;
+	if (inputValue === void 0) return;
+	const configValue = config.latest;
+	if (configValue !== void 0 && configValue !== inputValue) logger.info(`Input's latest "${inputValue}" overrides config's latest "${configValue}"`);
+	config.latest = inputValue;
 };
 var applyReleaseModeOverrides = (config, input, logger) => {
 	const hasInputPrerelease = typeof input.prerelease === "boolean";
@@ -1635,6 +1637,7 @@ var applyReleaseModeOverrides = (config, input, logger) => {
 	}
 	if (config.prerelease) {
 		if (config.latest === true) logger.warning("'prerelease' and 'latest' cannot be both true. Switch 'latest' to false - release will be a pre-release.");
+		else if (config.latest === "legacy") logger.warning("'latest' cannot be 'legacy' when 'prerelease' is true. Switch 'latest' to false - release will be a pre-release.");
 		config.latest = false;
 	}
 };
@@ -1658,8 +1661,7 @@ var validateParsedConfig = (parsedConfig) => {
 	if (parsedConfig.categories.filter((category) => category.type === "changelog" && category.when.length === 0).length > 1) throw new Error("Multiple 'type: \"changelog\"' categories detected with no 'when' condition. Only one such category is supported for uncategorized changes.");
 	if (parsedConfig["filter-by-range"] && !normalizeRange(parsedConfig["filter-by-range"])) throw new Error(`'filter-by-range' value "${parsedConfig["filter-by-range"]}" could not be parsed as a valid semver range.`);
 };
-//#endregion
-//#region packages/gh-actions/src/common/config/get-release-drafter-config.ts
+// packages/gh-actions/src/common/config/get-release-drafter-config.ts
 /** Load and validate the standard Release Drafter configuration. */
 var getReleaseDrafterConfig = async (configName, currentContext, token) => {
 	const { config, contexts } = await composeConfigGet(configName, currentContext, token);
@@ -1672,5 +1674,4 @@ var getReleaseDrafterConfig = async (configName, currentContext, token) => {
 	if (!result.success) throw new ConfigError(`Invalid Release Drafter config composed from ${contexts.map(describeConfigTarget).join(", ")}:\n${prettifyError(result.error)}`, contexts, void 0, { cause: result.error });
 	return result.data;
 };
-//#endregion
 export { filterPullRequestsByPreCategories as _, COERCE as a, matchesCategoryCondition as b, PRERELEASE_LOOSE as c, formatFullVersion as d, parse as f, evaluateCategories as g, commonConfigSchema as h, satisfies as i, compareIdentifiers as l, tryParse as m, mergeInputAndConfig as n, COERCE_FULL as o, safeRegex as p, normalizeRange as r, PRERELEASE as s, getReleaseDrafterConfig as t, formatComparableVersion as u, getChangelogCategories as v, needsPullRequestChangedFiles as x, getVersionResolverCategories as y };
