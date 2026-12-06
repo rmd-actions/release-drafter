@@ -71,24 +71,24 @@
     "graphql": "^17.0.2",
     "release-drafter": "*",
     "yaml": "^2.9.1",
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
-    "@graphql-codegen/cli": "^7.4.3",
-    "@graphql-codegen/typed-document-node": "^7.1.1",
-    "@graphql-codegen/typescript": "^6.1.0",
-    "@graphql-codegen/typescript-operations": "^6.1.9",
-    "@types/node": "^24.19.1",
-    "@vitest/coverage-v8": "^5.0.3",
-    "knip": "6.39.0",
+    "@graphql-codegen/cli": "^7.4.6",
+    "@graphql-codegen/typed-document-node": "^7.2.0",
+    "@graphql-codegen/typescript": "^6.1.2",
+    "@graphql-codegen/typescript-operations": "^6.2.0",
+    "@types/node": "^24.19.2",
+    "@vitest/coverage-v8": "^5.0.5",
+    "knip": "6.44.1",
     "nock": "^14.0.17",
-    "prettier": "^3.9.9",
-    "rolldown-plugin-dts": "^0.28.6",
-    "testcontainers": "12.2.0",
+    "prettier": "^3.9.10",
+    "rolldown-plugin-dts": "^0.29.0",
+    "testcontainers": "12.2.1",
     "typescript": "^7.0.2",
-    "vite": "^8.3.2",
-    "vitest": "^5.0.3"
+    "vite": "^8.3.5",
+    "vitest": "^5.0.5"
   },
   "workspaces": [
     "packages/*"
