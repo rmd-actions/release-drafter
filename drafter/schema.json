@@ -40,13 +40,27 @@
         }
       ]
     },
+    "include-commits": {
+      "default": false,
+      "type": "boolean"
+    },
     "change-template": {
-      "default": "* $TITLE (#$NUMBER) $AUTHORS",
+      "default": "* $CHANGE_TITLE ($CHANGE_REFERENCE) $CHANGE_AUTHORS",
+      "type": "string"
+    },
+    "pr-template": {
+      "type": "string"
+    },
+    "commit-template": {
       "type": "string"
     },
     "change-author-template": {
       "default": "$AUTHOR_MENTION",
       "type": "string"
+    },
+    "change-authors-exclude-bots": {
+      "default": false,
+      "type": "boolean"
     },
     "change-authors-separator": {
       "default": ", ",
@@ -114,7 +128,7 @@
       }
     },
     "new-contributor-template": {
-      "default": "* $AUTHOR_MENTION made their first contribution in #$NUMBER",
+      "default": "* $AUTHOR_MENTION made their first contribution in $CHANGE_REFERENCE",
       "type": "string"
     },
     "no-new-contributor-template": {
@@ -126,9 +140,9 @@
       "type": "string"
     },
     "sort-by": {
-      "default": "merged_at",
+      "default": "date",
       "type": "string",
-      "enum": ["merged_at", "title"]
+      "enum": ["date", "title"]
     },
     "sort-direction": {
       "default": "descending",
@@ -521,7 +535,15 @@
       "type": "string"
     },
     "latest": {
-      "type": ["string", "boolean"]
+      "anyOf": [
+        {
+          "type": ["string", "boolean"]
+        },
+        {
+          "type": "string",
+          "const": "legacy"
+        }
+      ]
     },
     "prerelease": {
       "type": ["string", "boolean"]

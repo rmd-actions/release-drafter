@@ -106,7 +106,7 @@ export const mockGraphqlQuery = (
           .post(
             '/graphql',
             (body) =>
-              body.query.includes('query hydrateComparisonCommits') &&
+              body?.query?.includes('query hydrateComparisonCommits') &&
               Object.entries(param.variables || {}).every(
                 ([key, value]) => body.variables[key] === value,
               ),
@@ -118,12 +118,27 @@ export const mockGraphqlQuery = (
                   __typename: 'Commit',
                   history: {
                     ...history,
-                    nodes: history.nodes
-                      .filter(Boolean)
-                      .map((commit: { id?: string; oid?: string }) => ({
+                    nodes: history.nodes.filter(Boolean).map(
+                      (commit: {
+                        id?: string
+                        oid?: string
+                        associatedPullRequests?: {
+                          nodes?: unknown[] | null
+                        } | null
+                      }) => ({
                         ...commit,
                         oid: commitOid(commit),
-                      })),
+                        associatedPullRequests: commit.associatedPullRequests
+                          ? {
+                              ...commit.associatedPullRequests,
+                              totalCount:
+                                commit.associatedPullRequests.nodes?.filter(
+                                  Boolean,
+                                ).length ?? 0,
+                            }
+                          : commit.associatedPullRequests,
+                      }),
+                    ),
                   },
                 },
               },
@@ -137,7 +152,7 @@ export const mockGraphqlQuery = (
       ) {
         scope = scope
           .post('/graphql', (body) =>
-            body.query.includes('query findRecentMergedPullRequests'),
+            body?.query?.includes('query findRecentMergedPullRequests'),
           )
           .reply(200, {
             data: {
@@ -165,7 +180,7 @@ export const mockGraphqlQuery = (
       }
       scope = scope
         .post('/graphql', (body) =>
-          body.query.includes(param.query || defaultQuery),
+          body?.query?.includes(param.query || defaultQuery),
         )
         .reply(200, response)
     }

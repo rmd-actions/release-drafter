@@ -1,16 +1,17 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 import {
   type Config,
   configSchema,
   mergeInputAndConfig,
 } from '../config/index.ts'
 import { noopLogger } from '../ports.ts'
-import type { PullRequest, Release, ReleaseInput } from '../types.ts'
+import type { Commit, PullRequest, Release, ReleaseInput } from '../types.ts'
 import { buildReleasePayload } from './build-release-payload.ts'
 
 const buildPayload = (
   params: {
     config?: Partial<Config>
+    commits?: Commit[]
     input?: Partial<ReleaseInput>
     lastRelease?: Release
     pullRequests?: PullRequest[]
@@ -26,7 +27,7 @@ const buildPayload = (
     adapter: {
       resolveCommitish: async ({ commitish }) => commitish,
     },
-    commits: [],
+    commits: params.commits ?? [],
     config: mergeInputAndConfig({
       config: configSchema.parse({
         commitish: 'main',
@@ -51,11 +52,55 @@ const buildPayload = (
 }
 
 describe('resolved tag in release bodies', () => {
+  it('filters bot co-authors while retaining PR authors and contributor credit', async () => {
+    const bot = {
+      login: 'robot',
+      type: 'Bot',
+      url: 'https://github.com/apps/robot',
+    }
+    const payload = await buildPayload({
+      config: {
+        template: '$CHANGES\n$CONTRIBUTORS',
+        'change-template': '$CHANGE_TITLE: $CHANGE_AUTHOR | $CHANGE_AUTHORS',
+        'change-authors-exclude-bots': true,
+        'sort-direction': 'ascending',
+        'group-changes': [
+          { pattern: '/^(?<group>Mixed change)$/', 'title-template': '$GROUP' },
+        ],
+      },
+      commits: [
+        {
+          oid: 'merge',
+          associationStatus: 'associated',
+          author: { login: 'worker[bot]' },
+        },
+      ],
+      pullRequests: [
+        {
+          number: 2,
+          title: 'Mixed change',
+          author: { login: 'alice' },
+          mergeCommitOid: 'merge',
+          mergedAt: '2026-01-02',
+        },
+        {
+          number: 3,
+          title: 'Mixed change',
+          author: bot,
+          mergedAt: '2026-01-03',
+        },
+      ],
+    })
+    expect(payload.body).toBe(
+      'Mixed change: [robot[bot]](https://github.com/apps/robot) | @alice, [@robot[bot]](https://github.com/apps/robot)\n@alice, [@robot[bot]](https://github.com/apps/robot) and [@worker[bot]](https://github.com/apps/worker)',
+    )
+  })
+
   it('expands placeholders introduced by scoped replacements only after escaping and global replacements', async () => {
     const payload = await buildPayload({
       config: {
         template: '$CHANGES',
-        'change-template': '$BODY',
+        'change-template': '$CHANGE_BODY',
         'change-body-escapes': '<',
         replacers: [
           {
@@ -77,7 +122,7 @@ describe('resolved tag in release bodies', () => {
     const payload = await buildPayload({
       config: configSchema.parse({
         template: '$CHANGES',
-        'change-template': '$TITLE',
+        'change-template': '$CHANGE_TITLE',
         categories: [
           {
             title: 'Features',
@@ -108,7 +153,7 @@ describe('resolved tag in release bodies', () => {
           header: '<!-- header -->\n',
           template: '<!-- template -->\n$CHANGES',
           footer: '\n<!-- footer -->',
-          'change-template': '$TITLE: $BODY',
+          'change-template': '$CHANGE_TITLE: $CHANGE_BODY',
           'change-body-escapes': '<@',
           replacers: [
             { target, search: 'Visible', replace: 'Final' },
@@ -242,7 +287,8 @@ describe('resolved tag in release bodies', () => {
     const payload = await buildPayload({
       config: {
         template: '$CHANGES\nCOMPARE_LINK',
-        'change-template': '- $TITLE for $RESOLVED_TAG ($RESOLVED_VERSION)',
+        'change-template':
+          '- $CHANGE_TITLE for $RESOLVED_TAG ($RESOLVED_VERSION)',
         'tag-template': 'release-$RESOLVED_VERSION',
         replacers: [
           {
