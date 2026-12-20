@@ -25,12 +25,14 @@ export interface RepositoryConfigReader {
 /** Bundled adapters support release operations and configuration loading. */
 export type BundledForgeAdapter = ForgeAdapter & RepositoryConfigReader
 
+export type LatestReleaseSetting = boolean | 'legacy'
+
 /** Optional values applied after configuration inheritance and validation. */
 export interface ConfigOverrides {
   commitish?: string
   header?: string
   footer?: string
-  latest?: boolean
+  latest?: LatestReleaseSetting
   prerelease?: boolean
   'prerelease-identifier'?: string
   'include-pre-releases'?: boolean
@@ -54,7 +56,7 @@ export interface LoadConfigOptions {
 export interface ReleaseAuthor {
   login: string
   url?: string
-  type?: 'Bot' | 'User' | string
+  type?: string
 }
 
 export interface PullRequest {
@@ -76,20 +78,35 @@ export interface PullRequest {
 export interface CommitAuthor {
   name?: string | null
   login?: string | null
+  email?: string | null
+  avatarUrl?: string
+  url?: string
   type?: string
 }
 
 export interface Commit {
   id?: string
   oid: string
+  url?: string
+  authoredAt?: string
   committedAt?: string
   message?: string
   author?: CommitAuthor | null
   authors?: (CommitAuthor | null)[] | null
+  /**
+   * `associated`: positive forge evidence links this commit to a pull request.
+   * `unassociated`: a completed forge lookup found no pull request.
+   * `unresolved`: the forge could not safely decide, so the commit is omitted.
+   */
+  associationStatus: 'associated' | 'unassociated' | 'unresolved'
   associatedPullRequests?:
     | (Pick<PullRequest, 'number' | 'baseRepository'> | null)[]
     | null
 }
+
+export type Change =
+  | { type: 'pull-request'; pullRequest: PullRequest }
+  | { type: 'commit'; commit: Commit }
 
 export interface Release {
   id: string | number
@@ -107,6 +124,7 @@ export interface ChangeSet {
   commits: Commit[]
   pullRequests: PullRequest[]
   newContributorLogins: ReadonlySet<string>
+  newCommitContributors?: readonly CommitAuthor[]
 }
 
 export interface ReleasePayload {
@@ -115,7 +133,7 @@ export interface ReleasePayload {
   body: string
   targetCommitish: string
   prerelease: boolean
-  makeLatest: boolean
+  makeLatest: LatestReleaseSetting
   draft: boolean
   resolvedVersion?: string
   majorVersion?: string | null
@@ -140,6 +158,7 @@ export interface FindChangesRequest {
   historyLimit: number
   includeChangedFiles: boolean
   includeNewContributors: boolean
+  includeCommits?: boolean
 }
 
 export interface ListReleasesRequest {
@@ -308,8 +327,12 @@ export interface ParsedGroupChange {
  * their own parsed configuration.
  */
 export interface DraftReleaseConfig {
+  'include-commits': boolean
   'change-template': string
+  'pr-template'?: string
+  'commit-template'?: string
   'change-author-template': string
+  'change-authors-exclude-bots'?: boolean
   'change-authors-separator': string
   'change-authors-final-separator'?: string
   'change-title-escapes'?: string
@@ -323,7 +346,7 @@ export interface DraftReleaseConfig {
   'new-contributor-template': string
   'no-new-contributor-template': string
   'no-contributors-template': string
-  'sort-by': 'merged_at' | 'title'
+  'sort-by': 'date' | 'title'
   'sort-direction': 'ascending' | 'descending'
   'filter-by-commitish': boolean
   'pull-request-limit': number
@@ -333,7 +356,7 @@ export interface DraftReleaseConfig {
   categories: ParsedCategory[]
   'category-template': string
   template: string
-  latest: boolean
+  latest: LatestReleaseSetting
   prerelease: boolean
   'prerelease-identifier'?: string
   'include-pre-releases'?: boolean
