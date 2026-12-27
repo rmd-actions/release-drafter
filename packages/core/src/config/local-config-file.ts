@@ -1,4 +1,9 @@
 import { constants } from 'node:fs'
+import {
+  open as nodeOpen,
+  realpath as nodeRealpath,
+  stat as nodeStat,
+} from 'node:fs/promises'
 import { isAbsolute, relative, sep } from 'node:path'
 
 const LOCAL_CONFIG_OPEN_FLAGS =
@@ -53,9 +58,9 @@ const isWithin = (parent: string, candidate: string): boolean => {
   const relativePath = relative(parent, candidate)
   return Boolean(
     relativePath &&
-      relativePath !== '..' &&
-      !relativePath.startsWith(`..${sep}`) &&
-      !isAbsolute(relativePath),
+    relativePath !== '..' &&
+    !relativePath.startsWith(`..${sep}`) &&
+    !isAbsolute(relativePath),
   )
 }
 
@@ -119,3 +124,11 @@ export const createLocalConfigFileReader =
       await cwdHandle.close()
     }
   }
+
+/** Creates a hardened local config reader backed by Node's `node:fs/promises`. */
+export const createNodeLocalConfigFileReader = (): LocalConfigFileReader =>
+  createLocalConfigFileReader({
+    open: nodeOpen,
+    realpath: nodeRealpath,
+    stat: nodeStat,
+  })

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 import type { PullRequest } from '../types.ts'
 import {
   generateAuthorsSentence,
@@ -32,6 +32,7 @@ describe('contributor rendering', () => {
       commits: [
         {
           oid: 'merge',
+          associationStatus: 'associated' as const,
           authors: [
             { name: 'Named Author' },
             { login: 'zoe' },
@@ -39,7 +40,11 @@ describe('contributor rendering', () => {
             null,
           ],
         },
-        { oid: 'unrelated', author: { name: 'Excluded Author' } },
+        {
+          oid: 'unrelated',
+          associationStatus: 'unassociated' as const,
+          author: { name: 'Excluded Author' },
+        },
       ],
     }
     expect(generateAuthorsSentence(params)).toBe(
@@ -69,17 +74,51 @@ describe('contributor rendering', () => {
     ]
     expect(
       generateNewContributorsList({
-        pullRequests,
+        changes: pullRequests.map((pullRequest) => ({
+          type: 'pull-request',
+          pullRequest,
+        })),
         newContributorLogins: new Set(['alice', 'bob', 'excluded']),
         config: {
           categories: [],
           'exclude-contributors': ['excluded'],
-          'new-contributor-template': '$AUTHOR_MENTION in #$NUMBER ($URL)',
+          'new-contributor-template':
+            '$AUTHOR_MENTION in $CHANGE_REFERENCE ($CHANGE_URL)',
           'no-new-contributor-template': 'None',
         },
       }),
     ).toBe(
       '@alice in #2 (https://github.com/acme/widgets/pull/2)\n@bob in #3 (https://github.com/acme/widgets/pull/3)',
+    )
+  })
+
+  it('falls back to commit oid for $CHANGE_TITLE and formats short SHA for $CHANGE_REFERENCE when a commit message is empty', () => {
+    expect(
+      generateNewContributorsList({
+        changes: [
+          {
+            type: 'commit',
+            commit: {
+              oid: 'abcdef1234567890',
+              message: '',
+              associationStatus: 'unassociated',
+              author: { login: 'alice' },
+              url: 'https://github.com/acme/widgets/commit/abcdef1234567890',
+            },
+          },
+        ],
+        newContributorLogins: new Set(),
+        newCommitContributors: [{ login: 'alice' }],
+        config: {
+          categories: [],
+          'exclude-contributors': [],
+          'new-contributor-template':
+            '$AUTHOR_MENTION: $CHANGE_TITLE ($CHANGE_REFERENCE)',
+          'no-new-contributor-template': 'None',
+        },
+      }),
+    ).toBe(
+      '@alice: abcdef1234567890 ([`abcdef1`](https://github.com/acme/widgets/commit/abcdef1234567890))',
     )
   })
 })

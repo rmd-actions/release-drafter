@@ -1,11 +1,192 @@
 import { builtinModules } from 'node:module'
-import { defaultClientConditions, defaultServerConditions } from 'vite'
-import { defineConfig } from 'vitest/config'
+import { precompile } from '@ark/aot/unplugin'
+import {
+  defaultClientConditions,
+  defaultServerConditions,
+  defineConfig,
+} from 'vite-plus'
 import { readCoverageThreshold } from './src/scripts/coverage-threshold.ts'
 
 const WORKSPACE_SOURCE_CONDITION = 'release-drafter-source'
+const buildReport = process.env.RELEASE_DRAFTER_BUILD_REPORT === '1'
+const repositoryInputs = [
+  '**/*',
+  '!dist/**',
+  '!packages/*/dist/**',
+  '!coverage/**',
+  '!**/node_modules/**',
+  '!.git/**',
+  '!.codegraph/**',
+  '!packages/*/THIRD_PARTY_NOTICES',
+]
 
 export default defineConfig({
+  run: {
+    tasks: {
+      'build:actions': { command: 'vp build' },
+      'build:actions:report': {
+        command: 'RELEASE_DRAFTER_BUILD_REPORT=1 vp build',
+        // Reports describe this build, not a replay of a previous result.
+        cache: false,
+      },
+      'build:workspaces': {
+        command: "vp run --filter './packages/*' --fail-if-no-match build",
+        cache: false,
+      },
+      build: {
+        command: 'vp run build:workspaces',
+        dependsOn: ['build:actions'],
+        cache: false,
+      },
+      'test:run': {
+        command: 'vp test run',
+        cache: {
+          env: ['COVERAGE_THRESHOLD', 'BRANCH_COVERAGE_THRESHOLD'],
+          // Tests inspect repository metadata as well as source and fixtures.
+          // Explicit inputs avoid fingerprinting the generated coverage directory.
+          input: repositoryInputs,
+          output: ['coverage/**'],
+        },
+      },
+      'generate:schemas': {
+        command: 'node src/scripts/json-schema.ts',
+        dependsOn: ['build:workspaces'],
+        cache: {
+          input: [
+            'src/scripts/json-schema.ts',
+            'vite.config.ts',
+            'package.json',
+            'package-lock.json',
+            '.node-version',
+            'packages/autolabeler/dist/**',
+            'packages/core/dist/**',
+          ],
+          output: [
+            'schema.json',
+            'drafter/schema.json',
+            'autolabeler/schema.json',
+          ],
+        },
+      },
+      'generate:action-metadata': {
+        command: 'node src/scripts/action-metadata.ts',
+        cache: {
+          input: [
+            'src/scripts/action-metadata.ts',
+            'src/scripts/action-metadata-config.ts',
+            'src/scripts/action-metadata/**/*.yml',
+            'package.json',
+            'package-lock.json',
+            '.node-version',
+          ],
+          output: [
+            'action.yml',
+            'drafter/action.yml',
+            'autolabeler/action.yml',
+            'check-pr/action.yml',
+          ],
+        },
+      },
+      'generate:graphql': {
+        command: 'graphql-codegen -c src/scripts/graphql.codegen-config.ts -v',
+        // GitHub's live schema can change without any local input changing.
+        cache: false,
+      },
+      'check:dependencies': {
+        command:
+          'KNIP_DISABLE_RAW_TRANSFER=1 knip --config knip.jsonc --no-progress',
+        cache: { input: repositoryInputs, output: [] },
+      },
+      'check:dependencies:production': {
+        command:
+          "KNIP_DISABLE_RAW_TRANSFER=1 knip --config knip.jsonc --no-progress --strict --exclude exports,types --workspace './packages/*' --workspace '!release-drafter'",
+        cache: { input: repositoryInputs, output: [] },
+      },
+      'check:packages': {
+        command: 'node src/scripts/guard-packages.ts',
+        cache: false,
+      },
+      'check:workspaces': {
+        command: 'vp run check:packages',
+        dependsOn: ['check:dependencies', 'check:dependencies:production'],
+        cache: false,
+      },
+      'test:package-readiness': {
+        command:
+          'vp test run --config vitest.artifacts.config.ts src/tests/artifacts/release-drafter && vp run check:package-readiness',
+        dependsOn: ['release-drafter#build'],
+        cache: false,
+      },
+      'test:artifacts': {
+        command: 'vp test run --config vitest.artifacts.config.ts',
+        dependsOn: ['build'],
+        cache: false,
+      },
+    },
+  },
+  staged: {
+    '*': 'vp check --fix',
+  },
+  lint: {
+    ignorePatterns: [
+      '**/dist/**',
+      'coverage/**',
+      '**/*.generated.ts',
+      'linter/**',
+      'logs/**',
+      '.licenses/**',
+    ],
+    plugins: ['typescript', 'unicorn', 'oxc', 'vitest'],
+    jsPlugins: [{ name: 'vite-plus', specifier: 'vite-plus/oxlint-plugin' }],
+    rules: {
+      'vite-plus/prefer-vite-plus-imports': 'error',
+      'eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['src/**'],
+              message: "Use the '#src/*' subpath import alias instead.",
+            },
+          ],
+        },
+      ],
+      'vitest/no-focused-tests': 'error',
+      // Vitest accepts an optional assertion message as its second argument.
+      'vitest/valid-expect': ['error', { maxArgs: 2 }],
+    },
+    options: { typeAware: true, typeCheck: true, denyWarnings: true },
+  },
+  fmt: {
+    printWidth: 80,
+    singleQuote: true,
+    semi: false,
+    sortPackageJson: false,
+    overrides: [
+      {
+        files: ['**/*.json5'],
+        // Biome treated JSON5 as JSON, independently of JavaScript quote style.
+        options: { singleQuote: false, quoteProps: 'preserve' },
+      },
+      {
+        files: ['**/*.code-snippets'],
+        options: { trailingComma: 'none' },
+      },
+    ],
+    ignorePatterns: [
+      '**/dist/**',
+      'coverage/**',
+      '**/*.generated.ts',
+      'linter/**',
+      'logs/**',
+      '.licenses/**',
+      'src/tests/fixtures/config/config-with-yaml-exception.yml',
+    ],
+  },
+  // Run @ark/aot only for production builds. Running it inside Vitest loads
+  // and retains the full module graph in memory alongside test workers and
+  // coverage, which exceeds lower-memory CI/Renovate container heap limits.
+  plugins: process.env.VITEST ? [] : [precompile.vite()],
   resolve: {
     conditions: [WORKSPACE_SOURCE_CONDITION, ...defaultClientConditions],
     tsconfigPaths: true,
@@ -25,12 +206,25 @@ export default defineConfig({
   },
   build: {
     target: 'node24',
+    ...(buildReport ? { outDir: 'node_modules/.vite/action-report' } : {}),
     rolldownOptions: {
+      ...(buildReport ? { devtools: { mode: 'report' as const } } : {}),
       // platform: 'node' makes rolldown generate a createRequire-based __require
-      // for CJS modules (e.g. undici via @actions/github) instead of the default
-      // stub that throws in ESM environments without a global `require`.
+      // for any CJS dependencies instead of a browser stub that throws in ESM.
       platform: 'node',
       external: (id) => id.startsWith('node:') || builtinModules.includes(id),
+      // @actions/core omits "sideEffects": false and eagerly imports unused
+      // sub-modules (OIDC -> @actions/http-client -> undici/tunnel, platform ->
+      // @actions/exec/@actions/io, and summary). Mark them side-effect-free so
+      // Rolldown drops them unless an action actually imports those exports.
+      treeshake: {
+        moduleSideEffects: [
+          {
+            test: /[/\\]@actions[/\\](?:core[/\\]lib[/\\](?:oidc-utils|path-utils|platform|summary)\.js|http-client[/\\]|exec[/\\]|io[/\\])/,
+            sideEffects: false,
+          },
+        ],
+      },
       input: {
         'actions/drafter/run': 'packages/gh-actions/src/drafter/run.ts',
         'actions/autolabeler/run': 'packages/gh-actions/src/autolabeler/run.ts',
@@ -38,10 +232,11 @@ export default defineConfig({
       },
       output: {
         format: 'es',
-        // Keep dependency Unicode literals visible to repository scanners while
-        // preserving their runtime values and readable, unminified output.
+        comments: false,
+        // Keep dependency Unicode literals ASCII-safe and preserve line breaks
+        // and symbol names for readable git diffs and stack traces.
         minify: {
-          compress: false,
+          compress: true,
           mangle: false,
           codegen: { asciiOnly: true, removeWhitespace: false },
         },

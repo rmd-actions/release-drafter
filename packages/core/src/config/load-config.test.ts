@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi, type Mock } from 'vite-plus/test'
 import { type LoadConfigOptions, loadConfig } from './load-config.ts'
 
 const repository = {
@@ -6,17 +6,39 @@ const repository = {
   name: 'widgets',
   serverUrl: 'https://github.com',
 }
+type MockConfigOptions = Omit<LoadConfigOptions, 'reader' | 'logger'> & {
+  reader: {
+    getRepositoryConfig: Mock<
+      LoadConfigOptions['reader']['getRepositoryConfig']
+    >
+  }
+  logger: {
+    [K in keyof LoadConfigOptions['logger']]: Mock<
+      LoadConfigOptions['logger'][K]
+    >
+  }
+}
 const options = (
   overrides: Partial<LoadConfigOptions> = {},
-): LoadConfigOptions => ({
-  target: 'release-drafter.yml',
-  repository,
-  ref: 'main',
-  cwd: '/checkout',
-  reader: { getRepositoryConfig: vi.fn(async () => 'template: safe\n') },
-  logger: { debug: vi.fn(), info: vi.fn(), warning: vi.fn(), error: vi.fn() },
-  ...overrides,
-})
+): MockConfigOptions =>
+  ({
+    target: 'release-drafter.yml',
+    repository,
+    ref: 'main',
+    cwd: '/checkout',
+    reader: {
+      getRepositoryConfig: vi.fn<
+        LoadConfigOptions['reader']['getRepositoryConfig']
+      >(async () => 'template: safe\n'),
+    },
+    logger: {
+      debug: vi.fn<LoadConfigOptions['logger']['debug']>(),
+      info: vi.fn<LoadConfigOptions['logger']['info']>(),
+      warning: vi.fn<LoadConfigOptions['logger']['warning']>(),
+      error: vi.fn<LoadConfigOptions['logger']['error']>(),
+    },
+    ...overrides,
+  }) as MockConfigOptions
 
 describe('configuration target validation', () => {
   it.each([
@@ -43,7 +65,11 @@ describe('configuration target validation', () => {
     ['https://[invalid', 'The URL is malformed'],
     [
       'https://other.example/acme/widgets/blob/main/config.yml',
-      'The URL host does not match',
+      'The URL origin does not match',
+    ],
+    [
+      'http://github.com/acme/widgets/blob/main/config.yml',
+      'The URL origin does not match',
     ],
     [
       'https://github.com/acme/widgets/tree/main/config.yml',
@@ -128,7 +154,11 @@ describe('configuration target validation', () => {
   })
 
   it('does not use organization fallback for non-object transport failures', async () => {
-    const getRepositoryConfig = vi.fn().mockRejectedValue('connection lost')
+    const getRepositoryConfig = vi
+      .fn<
+        import('./load-config.ts').RepositoryConfigReader['getRepositoryConfig']
+      >()
+      .mockRejectedValue('connection lost')
     await expect(
       loadConfig(options({ reader: { getRepositoryConfig } })),
     ).rejects.toThrow(
@@ -158,7 +188,11 @@ describe('configuration parsing and inheritance', () => {
     async (target, contents, message) => {
       const params = options({
         target,
-        reader: { getRepositoryConfig: vi.fn(async () => contents) },
+        reader: {
+          getRepositoryConfig: vi.fn<() => Promise<string>>(
+            async () => contents,
+          ),
+        },
       })
       await expect(loadConfig(params)).rejects.toThrow(message)
       expect(params.reader.getRepositoryConfig).toHaveBeenCalledTimes(1)
@@ -189,7 +223,9 @@ describe('configuration parsing and inheritance', () => {
     'uses %s with an absent inherited list and warns about unused strategies',
     async (strategy) => {
       const getRepositoryConfig = vi
-        .fn()
+        .fn<
+          import('./load-config.ts').RepositoryConfigReader['getRepositoryConfig']
+        >()
         .mockResolvedValueOnce(
           JSON.stringify({
             template: 'child',
@@ -226,7 +262,9 @@ describe('configuration parsing and inheritance', () => {
     'rejects %s of scalar values',
     async (strategy) => {
       const getRepositoryConfig = vi
-        .fn()
+        .fn<
+          import('./load-config.ts').RepositoryConfigReader['getRepositoryConfig']
+        >()
         .mockResolvedValueOnce(
           JSON.stringify({
             template: 'child',
@@ -258,6 +296,66 @@ describe('configuration parsing and inheritance', () => {
       template: 'safe',
     })
     expect(getRepositoryConfig).toHaveBeenCalledTimes(3)
+    expect(params.logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining('Recursion detected'),
+    )
+  })
+
+  it('normalizes refs/heads/ on context.ref for relative _extends and cycle detection', async () => {
+    const getRepositoryConfig = vi
+      .fn<LoadConfigOptions['reader']['getRepositoryConfig']>()
+      .mockResolvedValueOnce(
+        'template: child\n_extends: base.yml@refs/heads/main\n',
+      )
+      .mockResolvedValueOnce('name-template: base\n_extends: child.yml@main\n')
+    const params = options({
+      target: 'sub/child.yml',
+      ref: 'refs/heads/main',
+      reader: { getRepositoryConfig },
+    })
+    await expect(loadConfig(params)).resolves.toMatchObject({
+      template: 'child',
+      'name-template': 'base',
+    })
+    expect(getRepositoryConfig).toHaveBeenNthCalledWith(1, {
+      repository,
+      path: '.github/sub/child.yml',
+      ref: 'main',
+    })
+    expect(getRepositoryConfig).toHaveBeenNthCalledWith(2, {
+      repository,
+      path: '.github/sub/base.yml',
+      ref: 'main',
+    })
+    expect(getRepositoryConfig).toHaveBeenCalledTimes(2)
+    expect(params.logger.warning).toHaveBeenCalledWith(
+      expect.stringContaining('Recursion detected'),
+    )
+  })
+
+  it('ignores a blob URL alternative that resolves back to an already-loaded local file', async () => {
+    const readLocalFile = vi.fn<
+      NonNullable<LoadConfigOptions['readLocalFile']>
+    >(async () => ({
+      contents:
+        'template: local\n_extends: https://github.com/acme/widgets/blob/feature/foo/.github/config.yml\n',
+      canonicalCwd: '/checkout',
+      canonicalPath: '/checkout/.github/config.yml',
+    }))
+    const getRepositoryConfig = vi.fn<
+      LoadConfigOptions['reader']['getRepositoryConfig']
+    >(async ({ ref }) => {
+      if (ref === 'feature') throw { status: 404 }
+      return 'template: remote\n'
+    })
+    const params = options({
+      target: 'file:.github/config.yml',
+      readLocalFile,
+      reader: { getRepositoryConfig },
+    })
+    await expect(loadConfig(params)).resolves.toMatchObject({
+      template: 'local',
+    })
     expect(params.logger.warning).toHaveBeenCalledWith(
       expect.stringContaining('Recursion detected'),
     )

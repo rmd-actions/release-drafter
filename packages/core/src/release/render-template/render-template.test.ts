@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 import { renderTemplate } from './index.ts'
 
 describe('render template', () => {
@@ -21,6 +21,15 @@ describe('render template', () => {
     expect(output).toMatchInlineSnapshot(`"1.0.0"`)
   })
 
+  it('treats an underscore after a variable name as literal text', () => {
+    const output = renderTemplate({
+      template: '$MAJOR_$MINOR_$PATCH_ $UNKNOWN_',
+      object: { $MAJOR: 1, $MINOR: 3, $PATCH: 0 },
+    })
+
+    expect(output).toBe('1_3_0_ $UNKNOWN_')
+  })
+
   it('replaces $CHANGES but leaves $NEXT_PATCH_VERSION', () => {
     const input = `# v$NEXT_PATCH_VERSION
     ## CHANGES
@@ -38,25 +47,6 @@ describe('render template', () => {
     expect(output).toEqual(expect.stringContaining('NO CHANGES'))
   })
 
-  it('nested template', () => {
-    const output = renderTemplate({
-      template: '$NEXT_MAJOR_VERSION',
-      object: {
-        $NEXT_MAJOR_VERSION: {
-          $MAJOR: 1,
-          $MINOR: 0,
-          $PATCH: 0,
-          $THIRD: {
-            $NEST: 'THIRD LEVEL',
-            template: '$NEST',
-          },
-          template: '$MAJOR.$MINOR.$PATCH.$THIRD',
-        },
-      },
-    })
-
-    expect(output).toMatchInlineSnapshot(`"1.0.0.THIRD LEVEL"`)
-  })
   it('single custom replacer', () => {
     const output = renderTemplate({
       template: 'This is my body JENKINS-1234 JENKINS-1234 JENKINS-1234',

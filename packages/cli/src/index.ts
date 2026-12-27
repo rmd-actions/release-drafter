@@ -1,17 +1,14 @@
-import {
-  open as nodeOpen,
-  realpath as nodeRealpath,
-  stat as nodeStat,
-} from 'node:fs/promises'
 import process from 'node:process'
 import { parseArgs } from 'node:util'
 import {
   type CommonConfig,
-  createLocalConfigFileReader,
+  createNodeLocalConfigFileReader,
   type DraftReleaseResult,
   draftRelease,
   evaluatePullRequest,
   type ForgeAdapter,
+  formatErrorMessage,
+  type LatestReleaseSetting,
   type LocalConfigFileReader,
   type Logger,
   loadConfig,
@@ -20,6 +17,7 @@ import {
   type PullRequestReader,
   type ReleaseInput,
   type Repository,
+  trimTrailingSlashes,
 } from '@release-drafter/core'
 import { ForgejoAdapter } from '@release-drafter/forgejo-adapter'
 import { GiteaAdapter } from '@release-drafter/gitea-adapter'
@@ -33,7 +31,7 @@ import {
 } from '@release-drafter/gitlab-adapter'
 import type { RestAdapterOptions } from '@release-drafter/rest-adapter'
 export const CLI_PACKAGE_NAME = '@release-drafter/cli' as const
-export const CLI_VERSION = '7.7.0'
+export const CLI_VERSION = '8.0.0'
 
 export interface WritableStream {
   write(chunk: string): unknown
@@ -92,7 +90,7 @@ type ParsedOptions = {
   dryRun: boolean
   publish: boolean
   prerelease?: boolean
-  latest?: boolean
+  latest?: LatestReleaseSetting
   json: boolean
   serverUrl: string
   apiUrl?: string
@@ -119,7 +117,7 @@ Options:
       --dry-run                Calculate without writing
       --publish [true|false]   Publish the release when true (default: false)
       --prerelease [true|false]
-      --latest [true|false]
+      --latest [true|false|legacy]
       --json                   Write one JSON result document to stdout
       --forge <name>           github, gitea, forgejo, or gitlab
       --server-url <url>       Forge web URL
@@ -131,7 +129,7 @@ Options:
 `
 
 const REPOSITORY_SEGMENT_PATTERN = /^[^/\s]+$/
-const DEFAULT_SERVER_URLS: Record<ForgeName, string> = {
+export const DEFAULT_SERVER_URLS: Record<ForgeName, string> = {
   github: 'https://github.com',
   gitea: 'https://gitea.com',
   forgejo: 'https://codeberg.org',
@@ -141,19 +139,16 @@ const writeLine = (stream: WritableStream, message: string) => {
   stream.write(`${message}\n`)
 }
 
-const errorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : String(error)
-
 const createLogger = (stderr: WritableStream): Logger => ({
   debug() {},
   info(message) {
     writeLine(stderr, message)
   },
   warning(error) {
-    writeLine(stderr, `warning: ${errorMessage(error)}`)
+    writeLine(stderr, `warning: ${formatErrorMessage(error)}`)
   },
   error(error) {
-    writeLine(stderr, `error: ${errorMessage(error)}`)
+    writeLine(stderr, `error: ${formatErrorMessage(error)}`)
   },
 })
 
@@ -216,6 +211,17 @@ const parseOptionalBoolean = (
   throw new UsageError(`${option} must be true or false.`)
 }
 
+const parseOptionalLatest = (
+  value: string | undefined,
+): LatestReleaseSetting | undefined => {
+  if (value === 'legacy') return value
+  try {
+    return parseOptionalBoolean(value, '--latest')
+  } catch {
+    throw new UsageError('--latest must be true, false, or legacy.')
+  }
+}
+
 const parseUrl = (value: string | undefined, option: string) => {
   if (!value) return undefined
   try {
@@ -242,7 +248,7 @@ const matchesEndpoint = (
   return (
     url.protocol === expectedProtocol &&
     url.host.toLowerCase() === expectedHost &&
-    url.pathname.replace(/\/+$/, '') === expectedPath
+    trimTrailingSlashes(url.pathname) === expectedPath
   )
 }
 
@@ -275,7 +281,7 @@ const selectForge = (params: {
   const serverIsGitHub =
     serverHost === 'github.com' &&
     server.port === '' &&
-    server.pathname.replace(/\/+$/, '') === ''
+    trimTrailingSlashes(server.pathname) === ''
   const apiIsGitHub =
     params.apiUrl === undefined ||
     matchesEndpoint(
@@ -330,7 +336,7 @@ const getGitHubHostedApiOrigin = (
   if (
     server.protocol !== 'https:' ||
     server.port !== '' ||
-    server.pathname.replace(/\/+$/, '') !== ''
+    trimTrailingSlashes(server.pathname) !== ''
   )
     return undefined
 
@@ -354,7 +360,7 @@ const parseCommandLine = (argv: readonly string[]) => {
   try {
     parsed = parseArguments(argv)
   } catch (error) {
-    throw new UsageError(errorMessage(error))
+    throw new UsageError(formatErrorMessage(error))
   }
 
   const values = parsed.values
@@ -414,7 +420,9 @@ const parseCommandLine = (argv: readonly string[]) => {
     dryRun: values['dry-run'],
     publish: parseOptionalBoolean(values.publish, '--publish') ?? false,
     prerelease: parseOptionalBoolean(values.prerelease, '--prerelease'),
-    latest: parseOptionalBoolean(values.latest, '--latest'),
+    // Existing parse handling for a mixed-type input (`boolean | 'legacy'`).
+    // Generalize if another input needs the same pattern.
+    latest: parseOptionalLatest(values.latest),
     json: values.json,
     serverUrl,
     apiUrl,
@@ -475,13 +483,13 @@ const resolveToken = (params: {
   )
 }
 
-const createAdapter = ({
+export const createForgeAdapter = ({
   forge,
   options,
 }: {
   forge: ForgeName
   options: AdapterOptions
-  repository: Repository
+  repository?: Repository
 }): CliAdapter => {
   switch (forge) {
     case 'github':
@@ -584,7 +592,7 @@ export async function runCli(
   try {
     command = parseCommandLine(cliArgv)
   } catch (error) {
-    writeLine(stderr, `error: ${errorMessage(error)}`)
+    writeLine(stderr, `error: ${formatErrorMessage(error)}`)
     stderr.write(USAGE)
     return 2
   }
@@ -601,13 +609,8 @@ export async function runCli(
   const logger = createLogger(stderr)
   const env = injected.env ?? process.env
   const readLocalFile =
-    injected.readLocalFile ??
-    createLocalConfigFileReader({
-      open: nodeOpen,
-      realpath: nodeRealpath,
-      stat: nodeStat,
-    })
-  const adapterFactory = injected.adapterFactory ?? createAdapter
+    injected.readLocalFile ?? createNodeLocalConfigFileReader()
+  const adapterFactory = injected.adapterFactory ?? createForgeAdapter
   const draft = injected.draft ?? draftRelease
 
   try {
@@ -729,7 +732,7 @@ export async function runCli(
     }
     return 0
   } catch (error) {
-    writeLine(stderr, `error: ${errorMessage(error)}`)
+    writeLine(stderr, `error: ${formatErrorMessage(error)}`)
     if (error instanceof UsageError) {
       stderr.write(USAGE)
       return 2

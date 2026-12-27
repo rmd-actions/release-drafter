@@ -1,18 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { Logger } from '../ports.ts'
 import {
+  applyConfigDefaults,
   commonConfigSchema,
   configSchema,
-  configSchemaDefaults,
   mergeInputAndConfig,
   parseCategories,
+  versionResolverDefaults,
 } from './index.ts'
 
 const logger = {
-  debug: vi.fn(),
-  info: vi.fn(),
-  warning: vi.fn(),
-  error: vi.fn(),
+  debug: vi.fn<(message: string) => void>(),
+  info: vi.fn<(message: string) => void>(),
+  warning: vi.fn<(error: string | Error) => void>(),
+  error: vi.fn<(error: string | Error) => void>(),
 } satisfies Logger
 
 const migrationDocumentationUrl =
@@ -43,7 +44,7 @@ describe('parseCategories', () => {
   ])(
     'rejects migration into an existing $type category: $deprecated',
     ({ type, deprecated }) => {
-      const config = configSchema.parse({
+      const config = configSchema.assert({
         template: '$CHANGES',
         categories: [{ type, when: { label: 'explicit' } }],
         ...deprecated,
@@ -55,7 +56,7 @@ describe('parseCategories', () => {
   )
 
   it('rejects a deprecated version default that conflicts with an explicit fallback resolver', () => {
-    const config = configSchema.parse({
+    const config = configSchema.assert({
       template: '$CHANGES',
       'version-resolver': { default: 'major' },
       categories: [
@@ -72,7 +73,7 @@ describe('parseCategories', () => {
   it.each(['include', 'exclude'] as const)(
     'migrates a deprecated %s path without adding label constraints',
     (kind) => {
-      const config = configSchema.parse({
+      const config = configSchema.assert({
         template: '$CHANGES',
         [`${kind}-paths`]: ['src/**'],
       })
@@ -94,7 +95,7 @@ describe('parseCategories', () => {
   it.each(['pre-include', 'pre-exclude', 'version-resolver'] as const)(
     'warns about ignored display options on %s categories',
     (type) => {
-      const config = configSchema.parse({
+      const config = configSchema.assert({
         template: '$CHANGES',
         categories: [
           {
@@ -110,19 +111,22 @@ describe('parseCategories', () => {
       expect(logger.warning).toHaveBeenCalledWith(
         `Title "Ignored" ignored for category of type "${type}"`,
       )
-      if (type !== 'version-resolver') {
-        expect(parsed[0]).not.toHaveProperty('semver-increment')
-        expect(logger.warning).toHaveBeenCalledWith(
-          `"semver-increment" "major" ignored for category of type "${type}"`,
-        )
-      }
+      expect(Object.hasOwn(parsed[0] ?? {}, 'semver-increment')).toBe(
+        type === 'version-resolver',
+      )
+      const ignoredIncrementWarning = `"semver-increment" "major" ignored for category of type "${type}"`
+      expect(
+        logger.warning.mock.calls.some(
+          ([message]) => message === ignoredIncrementWarning,
+        ),
+      ).toBe(type !== 'version-resolver')
     },
   )
 
   it.each([undefined, []])(
     'preserves deprecated category labels when when is absent or empty: %j',
     (when) => {
-      const config = configSchema.parse({ template: '$CHANGES' })
+      const config = configSchema.assert({ template: '$CHANGES' })
       const parsed = parseCategories(
         { categories: [{ labels: ['feature'], when }] },
         config,
@@ -143,7 +147,7 @@ describe('parseCategories', () => {
   )
 
   it('migrates deprecated top-level include/exclude and version-resolver config into categories', () => {
-    const config = configSchema.parse({
+    const config = configSchema.assert({
       template: '$CHANGES',
       commitish: 'refs/heads/main',
       'exclude-labels': ['skip-release'],
@@ -160,7 +164,7 @@ describe('parseCategories', () => {
 
     const parsed = mergeInputAndConfig({
       config,
-      input: commonConfigSchema.parse({}),
+      input: commonConfigSchema.assert({}),
       logger,
     })
 
@@ -225,7 +229,7 @@ describe('parseCategories', () => {
   })
 
   it('warns when collapse-after is set on non-changelog categories', () => {
-    const config = configSchema.parse({
+    const config = configSchema.assert({
       template: '$CHANGES',
       commitish: 'refs/heads/main',
       categories: [
@@ -245,7 +249,7 @@ describe('parseCategories', () => {
 
     const parsed = mergeInputAndConfig({
       config,
-      input: commonConfigSchema.parse({}),
+      input: commonConfigSchema.assert({}),
       logger,
     })
 
@@ -301,7 +305,7 @@ describe('parseCategories', () => {
         'exclude-paths': [],
         'include-labels': [],
         'include-paths': [],
-        'version-resolver': configSchemaDefaults['version-resolver'],
+        'version-resolver': versionResolverDefaults,
       },
       logger,
     )
@@ -341,7 +345,7 @@ describe('parseCategories', () => {
   })
 
   it('throws when exclusive is set on pre-categories', () => {
-    const config = configSchema.parse({
+    const config = configSchema.assert({
       template: '$CHANGES',
       commitish: 'refs/heads/main',
       categories: [
@@ -356,7 +360,7 @@ describe('parseCategories', () => {
     expect(() =>
       mergeInputAndConfig({
         config,
-        input: commonConfigSchema.parse({}),
+        input: commonConfigSchema.assert({}),
         logger,
       }),
     ).toThrow(
@@ -384,7 +388,7 @@ describe('parseCategories', () => {
         'exclude-paths': [],
         'include-labels': [],
         'include-paths': [],
-        'version-resolver': configSchemaDefaults['version-resolver'],
+        'version-resolver': versionResolverDefaults,
       },
       logger,
     )
@@ -425,7 +429,7 @@ describe('parseCategories', () => {
         'exclude-paths': [],
         'include-labels': [],
         'include-paths': [],
-        'version-resolver': configSchemaDefaults['version-resolver'],
+        'version-resolver': versionResolverDefaults,
       },
       logger,
     )
@@ -457,7 +461,7 @@ describe('parseCategories', () => {
         'exclude-paths': [],
         'include-labels': [],
         'include-paths': [],
-        'version-resolver': configSchemaDefaults['version-resolver'],
+        'version-resolver': versionResolverDefaults,
       },
       logger,
     )
@@ -491,7 +495,7 @@ describe('parseCategories', () => {
         'exclude-paths': [],
         'include-labels': [],
         'include-paths': [],
-        'version-resolver': configSchemaDefaults['version-resolver'],
+        'version-resolver': versionResolverDefaults,
       },
       logger,
     )
@@ -525,7 +529,7 @@ describe('parseCategories', () => {
         'exclude-paths': [],
         'include-labels': [],
         'include-paths': [],
-        'version-resolver': configSchemaDefaults['version-resolver'],
+        'version-resolver': versionResolverDefaults,
       },
       logger,
     )
@@ -561,7 +565,7 @@ describe('parseCategories', () => {
         'exclude-paths': [],
         'include-labels': [],
         'include-paths': [],
-        'version-resolver': configSchemaDefaults['version-resolver'],
+        'version-resolver': versionResolverDefaults,
       },
       logger,
     )
@@ -596,7 +600,7 @@ describe('parseCategories', () => {
         'exclude-paths': [],
         'include-labels': [],
         'include-paths': [],
-        'version-resolver': configSchemaDefaults['version-resolver'],
+        'version-resolver': versionResolverDefaults,
       },
       logger,
     )
@@ -631,7 +635,7 @@ describe('parseCategories', () => {
         'exclude-paths': [],
         'include-labels': [],
         'include-paths': [],
-        'version-resolver': configSchemaDefaults['version-resolver'],
+        'version-resolver': versionResolverDefaults,
       },
       logger,
     )
@@ -671,11 +675,66 @@ describe('parseCategories', () => {
         'exclude-paths': [],
         'include-labels': [],
         'include-paths': [],
-        'version-resolver': configSchemaDefaults['version-resolver'],
+        'version-resolver': versionResolverDefaults,
       },
       logger,
     )
 
     expect(parsed[0]?.when).toEqual([])
+  })
+
+  it('defaults to generic change templates and date sorting', () => {
+    const config = applyConfigDefaults(configSchema.assert({}))
+
+    expect(config).toMatchObject({
+      'include-commits': false,
+      'change-template': '* $CHANGE_TITLE ($CHANGE_REFERENCE) $CHANGE_AUTHORS',
+      'sort-by': 'date',
+      'sort-direction': 'descending',
+    })
+    expect(config['pr-template']).toBeUndefined()
+    expect(config['commit-template']).toBeUndefined()
+  })
+
+  it.each([
+    ['change-template', '* $TITLE'],
+    ['pr-template', '* #$NUMBER'],
+    ['pr-template', '* $NUMBERS'],
+    ['commit-template', '* $AUTHOR'],
+  ] as const)('rejects legacy variables in %s', (key, template) => {
+    const config = configSchema.assert({
+      commitish: 'main',
+      [key]: template,
+    })
+
+    expect(() => mergeInputAndConfig({ config, input: {}, logger })).toThrow(
+      `'${key}' uses variables removed from change-entry templates`,
+    )
+  })
+
+  it('accepts variables that remain valid outside change-entry templates', () => {
+    const config = configSchema.assert({
+      commitish: 'main',
+      'category-template': '$TITLE',
+      'change-author-template': '$AUTHOR $AUTHOR_MENTION $AUTHOR_URL',
+      'new-contributor-template':
+        '$AUTHOR $AUTHOR_MENTION $AUTHOR_URL $CHANGE_REFERENCE',
+      'version-template': '$MAJOR.$MINOR.$PATCH$PRERELEASE',
+    })
+
+    expect(() =>
+      mergeInputAndConfig({ config, input: {}, logger }),
+    ).not.toThrow()
+  })
+
+  it('rejects removed pull-request variables in new-contributor-template', () => {
+    const config = configSchema.assert({
+      commitish: 'main',
+      'new-contributor-template': '* $AUTHOR in #$NUMBER at $URL',
+    })
+
+    expect(() => mergeInputAndConfig({ config, input: {}, logger })).toThrow(
+      "'new-contributor-template' uses removed variables: $NUMBER, $URL",
+    )
   })
 })

@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { TraversalError } from 'arktype'
+import { describe, expect, it, vi } from 'vite-plus/test'
 import { configSchema } from './config.schema.ts'
 import { parseConfig } from './parse-config.ts'
 import { parseConfigFile } from './parse-config-file.ts'
@@ -50,7 +51,10 @@ autolabeler:
     )
     expect(config['sync-labels']).toBe(syncLabels)
     expect(
-      parseConfig({ config, logger: { warning: vi.fn() } })['sync-labels'],
+      parseConfig({
+        config,
+        logger: { warning: vi.fn<(message: string) => void>() },
+      })['sync-labels'],
     ).toBe(syncLabels)
   })
 
@@ -58,13 +62,26 @@ autolabeler:
     'rejects invalid sync-labels: %j',
     (syncLabels) => {
       expect(() =>
-        configSchema.parse({ autolabeler: [], 'sync-labels': syncLabels }),
-      ).toThrow()
+        configSchema.assert({ autolabeler: [], 'sync-labels': syncLabels }),
+      ).toThrow(TraversalError)
     },
   )
 
-  it('rejects missing rules and empty matcher values', async () => {
-    await expect(parseConfigFile('{}')).rejects.toThrow()
+  it('rejects missing rules, unsafe YAML tags, excessive aliases, and empty matcher values', async () => {
+    await expect(parseConfigFile('{}')).rejects.toThrow(TraversalError)
+    await expect(
+      parseConfigFile(
+        'autolabeler:\n  - label: !!js/function "function() { return 1 }"\n',
+      ),
+    ).rejects.toThrow(/unknown scalar tag/i)
+    await expect(
+      parseConfigFile(
+        `base: &a docs/**\nautolabeler:\n  - label: docs\n    files:\n${Array.from(
+          { length: 26 },
+          () => '      - *a',
+        ).join('\n')}\n`,
+      ),
+    ).rejects.toThrow(/maxAliases/i)
     await expect(
       parseConfigFile(`
 autolabeler:
@@ -72,7 +89,23 @@ autolabeler:
     title:
       - ''
 `),
-    ).rejects.toThrow()
+    ).rejects.toThrow(TraversalError)
+  })
+
+  it('allows legitimate YAML anchor reuse within the expansion limit', async () => {
+    await expect(
+      parseConfigFile(
+        [
+          '_docs: &docs',
+          '  - docs/**',
+          'autolabeler:',
+          '  - label: documentation',
+          '    files: *docs',
+        ].join('\n'),
+      ),
+    ).resolves.toMatchObject({
+      autolabeler: [{ label: 'documentation', files: ['docs/**'] }],
+    })
   })
 
   it('parses multiple labels and an explicit stop option', async () => {
@@ -95,7 +128,9 @@ autolabeler:
       label,
     })),
   )('rejects invalid label configuration $label', ({ label }) => {
-    expect(() => configSchema.parse({ autolabeler: [{ label }] })).toThrow()
+    expect(() => configSchema.assert({ autolabeler: [{ label }] })).toThrow(
+      TraversalError,
+    )
   })
 
   it.each(
@@ -103,27 +138,38 @@ autolabeler:
   )(
     'rejects invalid labels configuration $labels even with a valid scalar label',
     ({ labels }) => {
-      expect(() => configSchema.parse({ autolabeler: [{ labels }] })).toThrow()
+      expect(() => configSchema.assert({ autolabeler: [{ labels }] })).toThrow(
+        TraversalError,
+      )
       expect(() =>
-        configSchema.parse({ autolabeler: [{ labels, label: 'valid' }] }),
-      ).toThrow()
+        configSchema.assert({ autolabeler: [{ labels, label: 'valid' }] }),
+      ).toThrow(TraversalError)
     },
   )
 
-  it('requires labels or the backward-compatible label option', () => {
+  it('requires labels or the backward-compatible label option', async () => {
+    const config = configSchema.assert({
+      autolabeler: [{ files: ['docs/**'] }],
+    })
     expect(() =>
-      configSchema.parse({ autolabeler: [{ files: ['docs/**'] }] }),
-    ).toThrow()
+      parseConfig({
+        config,
+        logger: { warning: vi.fn<(message: string) => void>() },
+      }),
+    ).toThrow("An Autolabeler rule must specify 'labels' or 'label'.")
+    await expect(
+      parseConfigFile('autolabeler:\n  - files:\n      - docs/**\n'),
+    ).rejects.toThrow("An Autolabeler rule must specify 'labels' or 'label'.")
   })
 
   it('rejects an invalid scalar label even with a valid labels list', () => {
     expect(() =>
-      configSchema.parse({ autolabeler: [{ labels: ['valid'], label: '' }] }),
-    ).toThrow()
+      configSchema.assert({ autolabeler: [{ labels: ['valid'], label: '' }] }),
+    ).toThrow(TraversalError)
   })
 
   it('normalizes the scalar label and combines both forms without mutating config', () => {
-    const config = configSchema.parse({
+    const config = configSchema.assert({
       autolabeler: [
         { label: 'legacy' },
         { labels: ['canonical'] },
@@ -131,7 +177,10 @@ autolabeler:
       ],
     })
     const original = structuredClone(config)
-    const parsed = parseConfig({ config, logger: { warning: vi.fn() } })
+    const parsed = parseConfig({
+      config,
+      logger: { warning: vi.fn<(message: string) => void>() },
+    })
 
     expect(config).toEqual(original)
     expect(parsed.autolabeler.map(({ labels }) => labels)).toEqual([
@@ -145,10 +194,10 @@ autolabeler:
     'rejects invalid fallback $fallback',
     ({ fallback }) => {
       expect(() =>
-        configSchema.parse({
+        configSchema.assert({
           autolabeler: [{ labels: ['needs-triage'], fallback }],
         }),
-      ).toThrow()
+      ).toThrow(TraversalError)
     },
   )
 
@@ -179,9 +228,12 @@ autolabeler:
   ])(
     'rejects $name in both config parsing entrypoints',
     async ({ rules, error }) => {
-      const config = configSchema.parse({ autolabeler: rules })
+      const config = configSchema.assert({ autolabeler: rules })
       expect(() =>
-        parseConfig({ config, logger: { warning: vi.fn() } }),
+        parseConfig({
+          config,
+          logger: { warning: vi.fn<(message: string) => void>() },
+        }),
       ).toThrow(error)
       await expect(
         parseConfigFile(JSON.stringify({ autolabeler: rules })),
@@ -191,14 +243,14 @@ autolabeler:
 
   it('rejects a nonboolean stop option', () => {
     expect(() =>
-      configSchema.parse({
+      configSchema.assert({
         autolabeler: [{ label: 'bug', 'stop-on-match': 'true' }],
       }),
-    ).toThrow()
+    ).toThrow(TraversalError)
   })
 
   it('compiles regex matchers without mutating parsed config', () => {
-    const config = configSchema.parse({
+    const config = configSchema.assert({
       autolabeler: [
         {
           labels: ['feature', 'core'],
@@ -213,7 +265,7 @@ autolabeler:
     const original = structuredClone(config)
     const parsed = parseConfig({
       config,
-      logger: { warning: vi.fn() },
+      logger: { warning: vi.fn<(message: string) => void>() },
     })
 
     expect(config).toEqual(original)
@@ -221,13 +273,15 @@ autolabeler:
     expect(parsed.autolabeler[0]?.['stop-on-match']).toBe(true)
     expect(parsed.autolabeler[0]?.files).toEqual(['src/**'])
     expect(parsed.autolabeler[0]?.branch[0]).toEqual(/feature\/.+/i)
-    expect(parsed.autolabeler[0]?.title[0]).toEqual(/feat\(core\)/g)
+    expect(parsed.autolabeler[0]?.title[0]).toEqual(
+      new RegExp(RegExp.escape('feat(core)'), 'g'),
+    )
     expect(parsed.autolabeler[0]?.body[0]).toEqual(/breaking/i)
   })
 
   it('drops only rules containing an invalid regex and reports legacy warning text', () => {
-    const warning = vi.fn()
-    const config = configSchema.parse({
+    const warning = vi.fn<(message: string | Error) => void>()
+    const config = configSchema.assert({
       autolabeler: [
         { label: 'broken', branch: ['/[/'], title: ['feat'], body: ['body'] },
         { label: 'valid', title: ['/fix/i'] },

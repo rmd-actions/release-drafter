@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 import { stringToRegex } from './string-to-regex.ts'
 
 describe('stringToRegex', () => {
   it('escapes plain text and makes it globally replaceable', () => {
-    expect(stringToRegex('feat(core)')).toEqual(/feat\(core\)/g)
+    const matcher = stringToRegex('feat(core)')
+    expect(matcher).toEqual(new RegExp(RegExp.escape('feat(core)'), 'g'))
+    expect('a feat(core) b feat(core)'.replace(matcher, 'x')).toBe('a x b x')
+    expect(matcher.test('featcore')).toBe(false)
   })
 
   it('parses regex literals with escaped delimiters', () => {

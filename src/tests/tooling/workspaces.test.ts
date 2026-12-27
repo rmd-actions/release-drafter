@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -8,9 +9,9 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { parse as parseYaml } from 'yaml'
+import { join, resolve } from 'node:path'
+import { describe, expect, it } from 'vite-plus/test'
+import { load as parseYaml } from 'js-yaml'
 import {
   actionInputNames as autolabelerInputNames,
   actionOutputNames as autolabelerOutputNames,
@@ -26,18 +27,177 @@ import {
 import { actionManifests } from '#src/scripts/action-metadata-config.ts'
 import { collectWorkflowFailures } from '#src/scripts/guard-packages.ts'
 import { syncWorkspaceVersions } from '#src/scripts/sync-workspace-versions.ts'
+import { publicPackageConfig } from '../../../packages/release-drafter/vite.config.ts'
+import repositoryConfig from '../../../vite.config.ts'
+import { createWorkspaceConfig } from '../../../vite.workspace.config.ts'
 
 describe('workspace foundation', () => {
-  it('preserves action compatibility metadata', () => {
-    const rootAction = parseYaml(readFileSync('action.yml', 'utf8'))
-    const drafterAction = parseYaml(readFileSync('drafter/action.yml', 'utf8'))
-    const autolabelerAction = parseYaml(
-      readFileSync('autolabeler/action.yml', 'utf8'),
+  it('loads the public package config from the repository root with package-local paths', () => {
+    const root = resolve('packages/release-drafter')
+    const manifest = JSON.parse(
+      readFileSync(join(root, 'package.json'), 'utf8'),
     )
-    const checkPrAction = parseYaml(readFileSync('check-pr/action.yml', 'utf8'))
-    const normalizeMain = (metadata: Record<string, unknown>) => ({
+
+    expect(publicPackageConfig.root).toBe(root)
+    expect(publicPackageConfig.pack).toMatchObject({
+      cwd: root,
+      entry: {
+        index: join(root, 'src/index.ts'),
+        cli: join(root, 'src/cli.ts'),
+      },
+      outDir: join(root, 'dist'),
+      tsconfig: join(root, 'tsconfig.build.json'),
+      dts: { cwd: root, tsconfig: join(root, 'tsconfig.build.json') },
+      define: { __RELEASE_DRAFTER_VERSION__: JSON.stringify(manifest.version) },
+    })
+  })
+
+  it('keeps package entrypoints and runtime dependencies independent in the same process', () => {
+    const core = createWorkspaceConfig(resolve('packages/core'))
+    const actions = createWorkspaceConfig(resolve('packages/gh-actions'))
+
+    expect(core.pack.entry).toEqual({
+      index: resolve('packages/core/src/index.ts'),
+    })
+    expect(actions.pack.entry).toEqual({
+      index: resolve('packages/gh-actions/src/index.ts'),
+      'drafter/index': resolve('packages/gh-actions/src/drafter/index.ts'),
+      'autolabeler/index': resolve(
+        'packages/gh-actions/src/autolabeler/index.ts',
+      ),
+      'check-pr/index': resolve('packages/gh-actions/src/check-pr/index.ts'),
+      config: resolve('packages/gh-actions/src/config.ts'),
+    })
+    expect(core.pack.inputOptions.external('arktype')).toBe(true)
+    expect(publicPackageConfig.pack.inputOptions.external('arktype')).toBe(
+      false,
+    )
+    expect(core.pack.inputOptions.external('@octokit/core')).toBe(false)
+    expect(
+      publicPackageConfig.pack.inputOptions.external('@octokit/core'),
+    ).toBe(true)
+    expect(core.pack.define).toBeUndefined()
+    expect(actions.pack.define).toBeUndefined()
+  })
+
+  it('preserves rebuilt package exports when notice generation hits the cache', () => {
+    const root = mkdtempSync(join(tmpdir(), 'release-drafter-build-cache-'))
+    try {
+      writeFileSync(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'build-cache-fixture', type: 'module' }),
+      )
+      // Exercise the real task graph and cache settings with lightweight
+      // generators that have the same independent inputs and output locations.
+      const tasks = Object.fromEntries(
+        Object.entries(publicPackageConfig.run.tasks).map(([name, task]) => [
+          name,
+          {
+            ...task,
+            command: task.command
+              .replace('vp pack', 'node build.mjs')
+              .replace(
+                'node ../../src/scripts/third-party-notices.ts',
+                'node notices.mjs',
+              ),
+          },
+        ]),
+      )
+      writeFileSync(
+        join(root, 'vite.config.ts'),
+        `export default ${JSON.stringify({ run: { tasks } })}`,
+      )
+      writeFileSync(
+        join(root, 'build.mjs'),
+        `import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+mkdirSync('dist', { recursive: true })
+writeFileSync('dist/index.js', 'export default ' + readFileSync('version.json', 'utf8'))
+`,
+      )
+      writeFileSync(
+        join(root, 'notices.mjs'),
+        `import { writeFileSync } from 'node:fs'
+writeFileSync('THIRD_PARTY_NOTICES', 'fixture notices')
+`,
+      )
+      const build = () =>
+        execFileSync(resolve('node_modules/.bin/vp'), ['run', 'build'], {
+          cwd: root,
+          encoding: 'utf8',
+        })
+      const version = () =>
+        execFileSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            "import version from './dist/index.js'; process.stdout.write(String(version))",
+          ],
+          { cwd: root, encoding: 'utf8' },
+        )
+
+      writeFileSync(join(root, 'version.json'), '1')
+      build()
+      expect(version()).toBe('1')
+
+      writeFileSync(join(root, 'version.json'), '2')
+      expect(build()).toMatch(/node notices\.mjs[^\n]*cache hit/u)
+      expect(version()).toBe('2')
+      expect(readFileSync(join(root, 'THIRD_PARTY_NOTICES'), 'utf8')).toBe(
+        'fixture notices',
+      )
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('regenerates missing Action manifests from authored templates', () => {
+    const root = mkdtempSync(join(tmpdir(), 'action-metadata-'))
+    try {
+      cpSync(
+        'src/scripts/action-metadata',
+        join(root, 'src/scripts/action-metadata'),
+        {
+          recursive: true,
+        },
+      )
+      for (const directory of ['drafter', 'autolabeler', 'check-pr']) {
+        mkdirSync(join(root, directory))
+      }
+      execFileSync(
+        process.execPath,
+        [resolve('src/scripts/action-metadata.ts')],
+        {
+          cwd: root,
+        },
+      )
+      for (const metadata of Object.values(actionManifests)) {
+        for (const path of metadata.paths) {
+          expect(parseYaml(readFileSync(join(root, path), 'utf8'))).toEqual(
+            parseYaml(readFileSync(path, 'utf8')),
+          )
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves action compatibility metadata', () => {
+    type ActionMetadata = Record<string, unknown> & {
+      runs: Record<string, unknown>
+      inputs: Record<string, unknown>
+      outputs?: Record<string, unknown>
+    }
+    const readAction = (path: string) =>
+      parseYaml(readFileSync(path, 'utf8')) as ActionMetadata
+    const rootAction = readAction('action.yml')
+    const drafterAction = readAction('drafter/action.yml')
+    const autolabelerAction = readAction('autolabeler/action.yml')
+    const checkPrAction = readAction('check-pr/action.yml')
+    const normalizeMain = (metadata: ActionMetadata) => ({
       ...metadata,
-      runs: { ...(metadata.runs as object), main: '<normalized>' },
+      runs: { ...metadata.runs, main: '<normalized>' },
     })
 
     expect(normalizeMain(rootAction)).toEqual(normalizeMain(drafterAction))
@@ -69,7 +229,7 @@ describe('workspace foundation', () => {
     expect(Object.keys(rootAction.inputs).sort()).toEqual(
       [...drafterInputNames].sort(),
     )
-    expect(Object.keys(rootAction.outputs).sort()).toEqual(
+    expect(Object.keys(rootAction.outputs ?? {}).sort()).toEqual(
       [...drafterOutputNames].sort(),
     )
     expect(Object.keys(autolabelerAction.inputs).sort()).toEqual(
@@ -118,6 +278,112 @@ describe('workspace foundation', () => {
       })
     }
   })
+
+  // Reproduce partial bot upgrades through the existing check:packages task.
+  // Vite+ metadata is the compatibility contract, not the independently latest
+  // component versions. Each case changes only one declaration.
+  it.each([
+    { field: 'devDependencies', name: 'vite-plus', value: '1.3.0' },
+    {
+      field: 'overrides',
+      name: 'vite',
+      value: 'npm:@voidzero-dev/vite-plus-core@8.3.0',
+    },
+    { field: 'overrides', name: 'vitest', value: '5.0.2' },
+    { field: 'devDependencies', name: 'vitest', value: '5.0.2' },
+    { field: 'devDependencies', name: '@vitest/coverage-v8', value: '5.0.2' },
+    { field: 'workspace', name: 'vite-plus', value: '1.1.0' },
+  ])(
+    'blocks an independent $field.$name upgrade through check:packages',
+    ({ field, name, value }) => {
+      const root = mkdtempSync(join(tmpdir(), 'toolchain-pins-'))
+      const manifest = {
+        version: '1.0.0',
+        private: true,
+        devDependencies: {
+          'vite-plus': '1.2.0',
+          vitest: '5.0.1',
+          '@vitest/coverage-v8': '5.0.1',
+        } as Record<string, string>,
+        overrides: {
+          vite: 'npm:@voidzero-dev/vite-plus-core@8.2.1000',
+          vitest: '5.0.1',
+        } as Record<string, string>,
+      }
+      const workspace = {
+        name: 'example',
+        version: '1.0.0',
+        private: true,
+        devDependencies: { 'vite-plus': '1.2.0' },
+      }
+      const write = (path: string, contents: object) =>
+        writeFileSync(join(root, path), JSON.stringify(contents))
+      const runGuard = () =>
+        spawnSync(resolve('node_modules/.bin/vp'), ['run', 'check:packages'], {
+          cwd: root,
+          encoding: 'utf8',
+        })
+      try {
+        const task = repositoryConfig.run?.tasks?.['check:packages']
+        if (
+          !task ||
+          typeof task !== 'object' ||
+          !('command' in task) ||
+          typeof task.command !== 'string'
+        ) {
+          throw new Error(
+            'check:packages must define the package guard command',
+          )
+        }
+        for (const path of [
+          '.github/workflows',
+          'packages/example',
+          'node_modules/vite-plus',
+        ]) {
+          mkdirSync(join(root, path), { recursive: true })
+        }
+        write('package.json', manifest)
+        write('packages/example/package.json', workspace)
+        write('node_modules/vite-plus/package.json', {
+          version: '1.2.0',
+          dependencies: manifest.overrides,
+        })
+        writeFileSync(
+          join(root, 'vite.config.ts'),
+          `export default ${JSON.stringify({
+            run: {
+              tasks: {
+                'check:packages': {
+                  ...task,
+                  command: task.command.replace(
+                    'src/scripts/guard-packages.ts',
+                    JSON.stringify(resolve('src/scripts/guard-packages.ts')),
+                  ),
+                },
+              },
+            },
+          })}`,
+        )
+        // The aligned fixture must pass, so an unrelated setup failure cannot
+        // make the rejection assertion a false positive.
+        expect(runGuard().status).toBe(0)
+        if (field === 'workspace') {
+          workspace.devDependencies['vite-plus'] = value
+          write('packages/example/package.json', workspace)
+        } else {
+          manifest[field as 'devDependencies' | 'overrides'][name] = value
+          write('package.json', manifest)
+        }
+        const result = runGuard()
+        expect(result.status).toBe(1)
+        expect(result.stdout + result.stderr).toContain(
+          `${name}${field === 'overrides' ? ' override' : ''} must match Vite+ 1.2.0`,
+        )
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+  )
 
   it('rejects npm publication from .yaml workflows', () => {
     const fixtureRoot = mkdtempSync(
@@ -182,6 +448,42 @@ describe('workspace foundation', () => {
     }
   })
 
+  it('requires setup-vp to use repository pins without version overrides', () => {
+    const fixtureRoot = mkdtempSync(
+      join(tmpdir(), 'release-drafter-workflows-'),
+    )
+    try {
+      mkdirSync(join(fixtureRoot, '.github/workflows'), { recursive: true })
+      writeFileSync(
+        join(fixtureRoot, '.github/workflows/vp.yml'),
+        `
+jobs:
+  build:
+    steps:
+      - uses: voidzero-dev/setup-vp@pinned
+        with:
+          version-file: package.json
+          node-version-file: .node-version
+      - uses: voidzero-dev/setup-vp@pinned
+        with:
+          version-file: package.json
+          node-version-file: .node-version
+          node-version: '26'
+      - uses: voidzero-dev/setup-vp@pinned
+        with:
+          node-version-file: .node-version
+          version: latest
+`,
+      )
+      expect(collectWorkflowFailures(fixtureRoot)).toEqual([
+        'vp.yml setup-vp step build/2 must select Node through .node-version',
+        'vp.yml setup-vp step build/3 must select Vite+ through package.json',
+      ])
+    } finally {
+      rmSync(fixtureRoot, { force: true, recursive: true })
+    }
+  })
+
   it('synchronizes every workspace manifest to the root version', () => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), 'release-drafter-versions-'))
     try {
@@ -189,7 +491,7 @@ describe('workspace foundation', () => {
         join(fixtureRoot, 'package.json'),
         JSON.stringify({ name: '@release-drafter/root', version: '8.1.0' }),
       )
-      for (const directory of ['core', 'release-drafter']) {
+      for (const directory of ['cli', 'core', 'release-drafter']) {
         const workspace = join(fixtureRoot, 'packages', directory)
         mkdirSync(workspace, { recursive: true })
         writeFileSync(
@@ -197,9 +499,14 @@ describe('workspace foundation', () => {
           JSON.stringify({ name: directory, version: '0.0.1' }),
         )
       }
+      mkdirSync(join(fixtureRoot, 'packages/cli/src'), { recursive: true })
+      writeFileSync(
+        join(fixtureRoot, 'packages/cli/src/index.ts'),
+        "export const CLI_VERSION = '0.0.1'\n",
+      )
 
       expect(syncWorkspaceVersions(fixtureRoot)).toBe('8.1.0')
-      for (const directory of ['core', 'release-drafter']) {
+      for (const directory of ['cli', 'core', 'release-drafter']) {
         expect(
           JSON.parse(
             readFileSync(
@@ -209,6 +516,9 @@ describe('workspace foundation', () => {
           ),
         ).toMatchObject({ version: '8.1.0' })
       }
+      expect(
+        readFileSync(join(fixtureRoot, 'packages/cli/src/index.ts'), 'utf8'),
+      ).toBe("export const CLI_VERSION = '8.1.0'\n")
     } finally {
       rmSync(fixtureRoot, { force: true, recursive: true })
     }

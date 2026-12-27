@@ -10,6 +10,7 @@ import {
   type SemVer,
   tryParse,
 } from 'verkit'
+import { stripTagPrefix } from '../adapter-utils.ts'
 import type { Config } from '../config/config.schema.ts'
 import type { Logger } from '../ports.ts'
 import type { Release } from '../types.ts'
@@ -68,7 +69,7 @@ export class VersionDescriptor {
         : this.toSemver(this.stripTag(from))
     if (version) return version
     this.logger.warning(
-      `Failed to parse version from input ${String(from)}. Defaulting coerced version to null.`,
+      `Failed to parse version from input ${typeof from === 'string' ? from : JSON.stringify(from)}. Defaulting coerced version to null.`,
     )
     return null
   }
@@ -86,9 +87,7 @@ export class VersionDescriptor {
   }
 
   private stripTag(input?: string | null) {
-    return this.tagPrefix && input?.startsWith(this.tagPrefix)
-      ? input.slice(this.tagPrefix.length)
-      : input
+    return input ? stripTagPrefix(input, this.tagPrefix) : input
   }
 
   private toSemver(version?: string | SemVer | null) {

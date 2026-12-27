@@ -2,10 +2,11 @@ import type { Logger, PullRequest, Repository } from '@release-drafter/core'
 
 export type Fetch = typeof globalThis.fetch
 
-export type RestEndpointProfile = {
+type RestEndpointProfile = {
   repository(repository: Repository): string
   contents(repository: Repository, path: string): string
   compare(repository: Repository, baseHead: string): string
+  commits(repository: Repository): string
   commitPull(repository: Repository, sha: string): string
   pullFiles(repository: Repository, number: number): string
   pulls(repository: Repository): string
@@ -15,7 +16,7 @@ export type RestEndpointProfile = {
   release(repository: Repository, id: string | number): string
 }
 
-export type RestResponseProfile = {
+type RestResponseProfile = {
   comparison: {
     commits: string
     totalCommits: string
@@ -78,11 +79,13 @@ export type RestUser = {
 export type RestCommit = {
   sha?: string
   created?: string | null
+  html_url?: string | null
   author?: RestUser | null
   commit?: {
     message?: string | null
     author?: {
       name?: string | null
+      email?: string | null
       date?: string | null
     } | null
     committer?: {

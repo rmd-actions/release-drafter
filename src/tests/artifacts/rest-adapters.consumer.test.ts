@@ -8,7 +8,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 const repositoryRoot = resolve(import.meta.dirname, '../../..')
 const typescriptCli = join(repositoryRoot, 'node_modules/typescript/lib/tsc.js')
@@ -119,8 +119,8 @@ describe('built REST adapter declarations', { concurrent: false }, () => {
         void forgejo.options
         // @ts-expect-error Wire response types are intentionally not public.
         type WireCommit = import('@release-drafter/rest-adapter').RestCommit
-        // @ts-expect-error GitBeaker clients are intentionally not public.
-        type GitBeakerClient = import('@release-drafter/gitlab-adapter').Gitlab
+        // @ts-expect-error Internal GitLab client is intentionally not public.
+        type InternalGitLabClient = import('@release-drafter/gitlab-adapter').GitLabClient
         // @ts-expect-error Internal GitLab wire types are intentionally not public.
         type GitLabWireCommit = import('@release-drafter/gitlab-adapter').GitLabCommit
       `,

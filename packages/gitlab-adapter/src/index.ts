@@ -1,17 +1,25 @@
-import type {
-  ChangeSet,
-  Commit,
-  CreateReleaseRequest,
-  FindChangesRequest,
-  ForgeAdapter,
-  GetPullRequestRequest,
-  ListReleasesRequest,
-  PullRequest,
-  PullRequestReader,
-  PullRequestValidationData,
-  Release,
-  ResolveCommitishRequest,
-  UpdateReleaseRequest,
+import {
+  type ChangeSet,
+  type Commit,
+  compareCommitsStably,
+  comparePullRequestsStably,
+  type CreateReleaseRequest,
+  decodeBase64Content,
+  extractLabelNames,
+  type FindChangesRequest,
+  type ForgeAdapter,
+  formatErrorMessage,
+  type GetPullRequestRequest,
+  type ListReleasesRequest,
+  mapConcurrent,
+  type PullRequest,
+  type PullRequestReader,
+  type PullRequestValidationData,
+  type Release,
+  type ResolveCommitishRequest,
+  stripBranchRefPrefix,
+  trimTrailingSlashes,
+  type UpdateReleaseRequest,
 } from '@release-drafter/core'
 import {
   GitLabClient,
@@ -38,36 +46,38 @@ const repositoryKey = (request: FindChangesRequest) =>
 const mergeRequestKey = (repository: string, iid: number) =>
   `${repository}#${iid}`
 
-const mapConcurrent = async <Input, Output>(
-  inputs: readonly Input[],
-  concurrency: number,
-  callback: (input: Input, index: number) => Promise<Output>,
-) => {
-  const outputs = new Array<Output>(inputs.length)
-  let next = 0
-  await Promise.all(
-    Array.from({ length: Math.min(inputs.length, concurrency) }, async () => {
-      while (next < inputs.length) {
-        const index = next
-        next += 1
-        outputs[index] = await callback(inputs[index] as Input, index)
-      }
-    }),
-  )
-  return outputs
-}
-
-const normalizeCommit = (commit: GitLabCommit): Commit => {
+const normalizeCommit = (
+  repository: FindChangesRequest['repository'],
+  commit: GitLabCommit,
+): Commit => {
   if (!commit.id)
     throw new Error('GitLab comparison contained a commit without an id')
-  const committedAt =
-    commit.committed_date ?? commit.authored_date ?? commit.created_at
+  const committedAt = commit.committed_date ?? commit.created_at
+  const serverUrl = trimTrailingSlashes(repository.serverUrl)
+  const repositoryPath = `${repository.owner}/${repository.name}`
   return {
     id: commit.id,
     oid: commit.id,
-    ...(commit.message ? { message: commit.message } : {}),
+    url:
+      commit.web_url ??
+      `${serverUrl}/${repositoryPath
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}/-/commit/${encodeURIComponent(commit.id)}`,
+    ...(commit.authored_date ? { authoredAt: commit.authored_date } : {}),
+    ...(commit.message || commit.title
+      ? { message: commit.message ?? commit.title }
+      : {}),
     ...(committedAt ? { committedAt } : {}),
-    ...(commit.author_name ? { author: { name: commit.author_name } } : {}),
+    ...(commit.author_name || commit.author_email
+      ? {
+          author: {
+            ...(commit.author_name ? { name: commit.author_name } : {}),
+            ...(commit.author_email ? { email: commit.author_email } : {}),
+          },
+        }
+      : {}),
+    associationStatus: 'unresolved',
   }
 }
 
@@ -96,15 +106,7 @@ const normalizeMergeRequest = (
     mergedAt: mergeRequest.merged_at ?? null,
     mergeCommitOid:
       mergeRequest.merge_commit_sha ?? mergeRequest.squash_commit_sha ?? null,
-    labels: (mergeRequest.labels ?? []).flatMap((label) =>
-      typeof label === 'string'
-        ? label
-          ? [label]
-          : []
-        : label.name
-          ? [label.name]
-          : [],
-    ),
+    labels: extractLabelNames(mergeRequest.labels),
     ...(authorLogin
       ? {
           author: {
@@ -149,13 +151,6 @@ const normalizeRelease = (release: GitLabRelease): Release => {
       : {}),
   }
 }
-
-const stableCommitOrder = (left: Commit, right: Commit) =>
-  (left.committedAt ?? '').localeCompare(right.committedAt ?? '') ||
-  left.oid.localeCompare(right.oid)
-const stableMergeRequestOrder = (left: PullRequest, right: PullRequest) =>
-  (left.mergedAt ?? '').localeCompare(right.mergedAt ?? '') ||
-  left.number - right.number
 
 export class GitLabAdapter implements ForgeAdapter, PullRequestReader {
   readonly capabilities = { draftReleases: false } as const
@@ -209,10 +204,7 @@ export class GitLabAdapter implements ForgeAdapter, PullRequestReader {
         'GitLab repository config response was not base64 content',
       )
     }
-    return Buffer.from(
-      response.data.content.replace(/\s/gu, ''),
-      'base64',
-    ).toString('utf8')
+    return decodeBase64Content(response.data.content)
   }
 
   async findChanges(request: FindChangesRequest): Promise<ChangeSet> {
@@ -243,8 +235,8 @@ export class GitLabAdapter implements ForgeAdapter, PullRequestReader {
       )
     }
     const commits = comparison.commits
-      .map(normalizeCommit)
-      .sort(stableCommitOrder)
+      .map((commit) => normalizeCommit(request.repository, commit))
+      .sort(compareCommitsStably)
     if (commits.length === 0) {
       return { commits: [], pullRequests: [], newContributorLogins: new Set() }
     }
@@ -264,9 +256,24 @@ export class GitLabAdapter implements ForgeAdapter, PullRequestReader {
         ),
     )
     const mergeRequests = new Map<string, GitLabMergeRequest>()
-    const keysByCommit = new Map<string, string[]>()
     for (const [index, candidates] of associated.entries()) {
-      const keys: string[] = []
+      const commit = commits[index]
+      if (commit) {
+        commit.associationStatus =
+          candidates.length > 0 ? 'associated' : 'unassociated'
+        commit.associatedPullRequests = candidates
+          .flatMap((candidate) =>
+            Number.isSafeInteger(candidate.iid) && (candidate.iid ?? 0) > 0
+              ? [
+                  {
+                    number: candidate.iid as number,
+                    baseRepository: repositoryKey(request),
+                  },
+                ]
+              : [],
+          )
+          .sort((a, b) => a.number - b.number)
+      }
       for (const candidate of candidates) {
         if (
           candidate.state !== 'merged' ||
@@ -283,9 +290,7 @@ export class GitLabAdapter implements ForgeAdapter, PullRequestReader {
         }
         const key = mergeRequestKey(repositoryKey(request), candidate.iid)
         mergeRequests.set(key, candidate)
-        keys.push(key)
       }
-      keysByCommit.set(commits[index]?.oid ?? '', [...new Set(keys)].sort())
     }
 
     const normalizedByKey = new Map(
@@ -342,43 +347,8 @@ export class GitLabAdapter implements ForgeAdapter, PullRequestReader {
       )
     }
 
-    for (const commit of commits) {
-      const keys = keysByCommit.get(commit.oid) ?? []
-      const associatedPullRequests = keys.flatMap((key) => {
-        const mergeRequest = normalizedByKey.get(key)
-        return mergeRequest
-          ? [
-              {
-                number: mergeRequest.number,
-                baseRepository: mergeRequest.baseRepository,
-              },
-            ]
-          : []
-      })
-      if (associatedPullRequests.length > 0) {
-        commit.associatedPullRequests = associatedPullRequests
-        const logins = associatedPullRequests.flatMap(({ number }) => {
-          const mergeRequest = normalizedByKey.get(
-            mergeRequestKey(repositoryKey(request), number),
-          )
-          return mergeRequest?.author
-            ? [
-                {
-                  login: mergeRequest.author.login,
-                  type: mergeRequest.author.type,
-                },
-              ]
-            : []
-        })
-        commit.authors = [
-          ...new Map(logins.map((author) => [author.login, author])).values(),
-          ...(commit.author ? [commit.author] : []),
-        ]
-      }
-    }
-
     const pullRequests = [...normalizedByKey.values()].sort(
-      stableMergeRequestOrder,
+      comparePullRequestsStably,
     )
     const newContributorLogins = new Set<string>()
     if (request.includeNewContributors) {
@@ -401,13 +371,18 @@ export class GitLabAdapter implements ForgeAdapter, PullRequestReader {
             }
           } catch (error) {
             client.logger.warning(
-              `Could not determine whether ${login} is a new contributor. The contributor will not be labeled new. ${error instanceof Error ? error.message : String(error)}`,
+              `Could not determine whether ${login} is a new contributor. The contributor will not be labeled new. ${formatErrorMessage(error)}`,
             )
           }
         },
       )
     }
-    return { commits, pullRequests, newContributorLogins }
+    return {
+      commits,
+      pullRequests,
+      newContributorLogins,
+      newCommitContributors: [],
+    }
   }
 
   async listReleases({ repository }: ListReleasesRequest): Promise<Release[]> {
@@ -446,15 +421,7 @@ export class GitLabAdapter implements ForgeAdapter, PullRequestReader {
       number,
       title,
       baseRefName,
-      labels: (mergeRequest.labels ?? []).flatMap((label) =>
-        typeof label === 'string'
-          ? label
-            ? [label]
-            : []
-          : label.name
-            ? [label.name]
-            : [],
-      ),
+      labels: extractLabelNames(mergeRequest.labels),
     }
   }
 
@@ -463,7 +430,7 @@ export class GitLabAdapter implements ForgeAdapter, PullRequestReader {
     commitish,
   }: ResolveCommitishRequest): Promise<string> {
     if (commitish.startsWith('refs/heads/'))
-      return commitish.slice('refs/heads/'.length)
+      return stripBranchRefPrefix(commitish)
     const client = this.client(repository)
     const project = client.project(repository)
     const mergeRequest = /^refs\/merge-requests\/(\d+)\/(head|merge)$/.exec(
@@ -526,7 +493,7 @@ export class GitLabAdapter implements ForgeAdapter, PullRequestReader {
       client.project(repository),
       {
         name: payload.name,
-        tagName: payload.tag,
+        tag_name: payload.tag,
         description: payload.body,
         ref: payload.targetCommitish,
       },

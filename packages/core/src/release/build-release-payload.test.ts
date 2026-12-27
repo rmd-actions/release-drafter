@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 import {
-  type Config,
   configSchema,
   mergeInputAndConfig,
+  type RawConfig,
 } from '../config/index.ts'
 import { noopLogger } from '../ports.ts'
 import type { Commit, PullRequest, Release, ReleaseInput } from '../types.ts'
@@ -10,7 +10,7 @@ import { buildReleasePayload } from './build-release-payload.ts'
 
 const buildPayload = (
   params: {
-    config?: Partial<Config>
+    config?: RawConfig
     commits?: Commit[]
     input?: Partial<ReleaseInput>
     lastRelease?: Release
@@ -29,13 +29,17 @@ const buildPayload = (
     },
     commits: params.commits ?? [],
     config: mergeInputAndConfig({
-      config: configSchema.parse({
-        commitish: 'main',
-        template:
-          'compare/$PREVIOUS_TAG...$RESOLVED_TAG; version=$RESOLVED_VERSION',
-        'tag-template': '$RESOLVED_VERSION',
-        ...params.config,
-      }),
+      config: configSchema.assert(
+        Object.fromEntries(
+          Object.entries({
+            commitish: 'main',
+            template:
+              'compare/$PREVIOUS_TAG...$RESOLVED_TAG; version=$RESOLVED_VERSION',
+            'tag-template': '$RESOLVED_VERSION',
+            ...params.config,
+          }).filter(([, value]) => value !== undefined),
+        ),
+      ),
       input: {},
       logger: noopLogger,
     }),
@@ -61,14 +65,20 @@ describe('resolved tag in release bodies', () => {
     const payload = await buildPayload({
       config: {
         template: '$CHANGES\n$CONTRIBUTORS',
-        'change-template': '$TITLE: $AUTHOR | $AUTHORS',
+        'change-template': '$CHANGE_TITLE: $CHANGE_AUTHOR | $CHANGE_AUTHORS',
         'change-authors-exclude-bots': true,
         'sort-direction': 'ascending',
         'group-changes': [
           { pattern: '/^(?<group>Mixed change)$/', 'title-template': '$GROUP' },
         ],
       },
-      commits: [{ oid: 'merge', author: { login: 'worker[bot]' } }],
+      commits: [
+        {
+          oid: 'merge',
+          associationStatus: 'associated',
+          author: { login: 'worker[bot]' },
+        },
+      ],
       pullRequests: [
         {
           number: 2,
@@ -94,7 +104,7 @@ describe('resolved tag in release bodies', () => {
     const payload = await buildPayload({
       config: {
         template: '$CHANGES',
-        'change-template': '$BODY',
+        'change-template': '$CHANGE_BODY',
         'change-body-escapes': '<',
         replacers: [
           {
@@ -114,9 +124,9 @@ describe('resolved tag in release bodies', () => {
 
   it('uses original titles for categorization and version resolution before title replacements', async () => {
     const payload = await buildPayload({
-      config: configSchema.parse({
+      config: configSchema.assert({
         template: '$CHANGES',
-        'change-template': '$TITLE',
+        'change-template': '$CHANGE_TITLE',
         categories: [
           {
             title: 'Features',
@@ -147,10 +157,14 @@ describe('resolved tag in release bodies', () => {
           header: '<!-- header -->\n',
           template: '<!-- template -->\n$CHANGES',
           footer: '\n<!-- footer -->',
-          'change-template': '$TITLE: $BODY',
+          'change-template': '$CHANGE_TITLE: $CHANGE_BODY',
           'change-body-escapes': '<@',
           replacers: [
-            { target, search: 'Visible', replace: 'Final' },
+            {
+              ...(target === undefined ? {} : { target }),
+              search: 'Visible',
+              replace: 'Final',
+            },
             {
               target: 'change-body',
               search: '/<!--.*?-->/gs',
@@ -281,7 +295,8 @@ describe('resolved tag in release bodies', () => {
     const payload = await buildPayload({
       config: {
         template: '$CHANGES\nCOMPARE_LINK',
-        'change-template': '- $TITLE for $RESOLVED_TAG ($RESOLVED_VERSION)',
+        'change-template':
+          '- $CHANGE_TITLE for $RESOLVED_TAG ($RESOLVED_VERSION)',
         'tag-template': 'release-$RESOLVED_VERSION',
         replacers: [
           {

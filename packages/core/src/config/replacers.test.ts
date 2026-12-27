@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { TraversalError } from 'arktype'
+import { describe, expect, it, vi } from 'vite-plus/test'
 import { noopLogger } from '../ports.ts'
 import { configSchema } from './config.schema.ts'
 import { mergeInputAndConfig } from './merge-input-and-config.ts'
@@ -6,7 +7,7 @@ import { mergeInputAndConfig } from './merge-input-and-config.ts'
 describe('replacer configuration', () => {
   it('preserves section rules without compiling a regex', () => {
     const config = mergeInputAndConfig({
-      config: configSchema.parse({
+      config: configSchema.assert({
         commitish: 'main',
         template: '$CHANGES',
         replacers: [
@@ -53,12 +54,12 @@ describe('replacer configuration', () => {
     ].map((section) => ({ target: 'change-body', section })),
   ])('rejects an invalid or ambiguous section rule %j', (rule) => {
     expect(() =>
-      configSchema.parse({ template: '$CHANGES', replacers: [rule] }),
-    ).toThrow()
+      configSchema.assert({ template: '$CHANGES', replacers: [rule] }),
+    ).toThrow(TraversalError)
   })
   it('preserves targets while compiling regex and literal searches', () => {
     const config = mergeInputAndConfig({
-      config: configSchema.parse({
+      config: configSchema.assert({
         commitish: 'main',
         template: '$CHANGES',
         replacers: [
@@ -78,7 +79,7 @@ describe('replacer configuration', () => {
     })
 
     expect(config.replacers).toEqual([
-      { search: /literal\.\*/g, replace: '' },
+      { search: new RegExp(RegExp.escape('literal.*'), 'g'), replace: '' },
       { target: 'global', search: /value/g, replace: 'new' },
       {
         target: 'change-body',
@@ -92,34 +93,42 @@ describe('replacer configuration', () => {
 
   it.each(['unknown', '', null, 42])('rejects target %j', (target) => {
     expect(() =>
-      configSchema.parse({
+      configSchema.assert({
         template: '$CHANGES',
         replacers: [{ search: 'value', replace: '', target }],
       }),
-    ).toThrow()
+    ).toThrow(TraversalError)
   })
 
-  it.each([undefined, 'full', 'empty'])('accepts not-found %j', (notFound) => {
-    const parsed = configSchema.parse({
+  it('omits not-found by default', () => {
+    const parsed = configSchema.assert({
+      template: '$CHANGES',
+      replacers: [{ search: 'value', replace: '' }],
+    })
+    expect(parsed.replacers?.[0]['not-found']).toBeUndefined()
+  })
+
+  it.each(['full', 'empty'])('accepts not-found %j', (notFound) => {
+    const parsed = configSchema.assert({
       template: '$CHANGES',
       replacers: [{ search: 'value', replace: '', 'not-found': notFound }],
     })
-    expect(parsed.replacers[0]['not-found']).toBe(notFound)
+    expect(parsed.replacers?.[0]['not-found']).toBe(notFound)
   })
 
   it.each(['unknown', '', null, 42])('rejects not-found %j', (notFound) => {
     expect(() =>
-      configSchema.parse({
+      configSchema.assert({
         template: '$CHANGES',
         replacers: [{ search: 'value', replace: '', 'not-found': notFound }],
       }),
-    ).toThrow()
+    ).toThrow(TraversalError)
   })
 
   it('warns and skips an invalid body regex while keeping valid rules', () => {
-    const warning = vi.fn()
+    const warning = vi.fn<(message: string | Error) => void>()
     const config = mergeInputAndConfig({
-      config: configSchema.parse({
+      config: configSchema.assert({
         commitish: 'main',
         template: '$CHANGES',
         replacers: [
@@ -135,7 +144,11 @@ describe('replacer configuration', () => {
       "Bad replacer regex: '/[/g'",
     )
     expect(config.replacers).toEqual([
-      { target: 'change-body', search: /value/g, replace: 'new' },
+      {
+        target: 'change-body',
+        search: new RegExp(RegExp.escape('value'), 'g'),
+        replace: 'new',
+      },
     ])
   })
 })

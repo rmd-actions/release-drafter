@@ -1,6 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { ConfigError } from './config-error.ts'
-import type { ConfigTarget } from './parse-config-target.ts'
+import { describe, expect, it } from 'vite-plus/test'
+import { ConfigError, type ConfigTarget } from './config-error.ts'
 
 const target: ConfigTarget = {
   scheme: 'github',

@@ -27,10 +27,9 @@ follows:
 - An absolute path starts at the repository root.
 
 With the `github:` scheme, specify another repository or ref. Release Drafter
-gets omitted values from the GitHub Actions context. See the
+gets omitted values from the GitHub Actions runtime environment (`GITHUB_REPOSITORY`,
+`GITHUB_REF`, and the event payload). See the
 [Variables reference](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
-and
-[`@actions/github`'s `context`](https://github.com/actions/toolkit/blob/main/packages/github/src/context.ts)
 for the available context values.
 
 The `file:` scheme loads a file from the runner file system. If the file is in
@@ -41,7 +40,7 @@ the repository, run `actions/checkout@v6` before Release Drafter.
 > `github:` scheme. You do not need `actions/checkout`.
 >
 > ```yaml
-> uses: release-drafter/release-drafter@v7
+> uses: release-drafter/release-drafter@v8
 > with:
 >   config-name: relative/path/to/my/config.yaml
 > ```
@@ -93,7 +92,7 @@ jobs:
             .github/release-drafter-template.yml \
             > .github/release-drafter-parsed.yml
       - name: Use generated Release Drafter configuration
-        uses: release-drafter/release-drafter@v7
+        uses: release-drafter/release-drafter@v8
         with:
           config-name: file:release-drafter-parsed.yml
 ```
@@ -116,7 +115,7 @@ tag-template: 'backend/v$RESOLVED_VERSION'
 
 ```yaml
 steps:
-  - uses: release-drafter/release-drafter@v7
+  - uses: release-drafter/release-drafter@v8
     with:
       config-name: release-drafter/backend.yml
 ```
@@ -256,7 +255,7 @@ jobs:
   release-drafter:
     runs-on: ubuntu-slim
     steps:
-      - uses: release-drafter/release-drafter@v7
+      - uses: release-drafter/release-drafter@v8
         with:
           config-name: release-drafter.yaml
 ```

@@ -1,14 +1,12 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    // Group candidates; the package guard verifies Vite+'s release-owned pins.
+    "group:vitePlus",
+  ],
   "customManagers": [
-    {
-      "customType": "regex",
-      "fileMatch": ["^biome\\.jsonc$"],
-      "matchStrings": ["biomejs\\.dev/schemas/(?<currentValue>[^/]+)"],
-      "depNameTemplate": "@biomejs/biome",
-      "datasourceTemplate": "npm",
-    },
     {
       // Pinned forge images used by the conformance fixtures.
       "customType": "regex",
@@ -93,31 +91,12 @@
       "labels": ["type: maintenance"],
     },
     {
-      "matchPackageNames": ["@biomejs/biome"],
-      "groupName": "biome",
-    },
-    {
-      "matchPackageNames": ["vitest", "@vitest/*"],
-      "groupName": "vitest",
-    },
-    {
       "matchPackageNames": ["@graphql-codegen/*"],
       "groupName": "graphql-codegen",
     },
     {
-      "matchPackageNames": ["vite", "vite-*"],
-      "groupName": "vite",
-    },
-    {
       "matchPackageNames": ["@actions/*"],
       "groupName": "actions",
-    },
-    {
-      "matchPackageNames": ["undici"],
-      "matchDepTypes": ["dependencies"],
-      // Share Undici 6 with the Actions toolkit and retain patched v6 updates.
-      // Revisit when the toolkit changes major or before v6 support ends on 2027-04-30.
-      "allowedVersions": "^6.28.1",
     },
     {
       "matchPackageNames": ["@types/*"],
